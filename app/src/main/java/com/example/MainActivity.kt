@@ -86,6 +86,7 @@ import com.example.data.local.ActivePortalSession
 import com.example.data.local.AppThemeMode
 import com.example.data.local.PreferencesStore
 import com.example.data.remote.CenterRepository
+import com.example.data.remote.TalimNazoratiApi
 import com.example.data.remote.GoogleAuthHelper
 import com.example.data.remote.authStateFlow
 import com.example.domain.model.AssessmentTest
@@ -228,9 +229,25 @@ fun AppContent(
             onVerifyAdminCode = { code, newCenterName ->
                 val result = repository.verifyOrCreateAdminAccess(code, newCenterName)
                 if (result.isSuccess) {
-                    val (centerId, adminKey) = result.getOrThrow()
-                    prefs.saveAdminSession(centerId, adminKey)
-                    Result.success(Unit)
+                    try {
+                        val firebaseUser = auth.currentUser
+                            ?: throw IllegalStateException("Google hisob qayta tasdiqlanmadi. Qayta kiring.")
+                        val displayName = firebaseUser.displayName
+                            ?: firebaseUser.email?.substringBefore("@")
+                            ?: "Administrator"
+                        // Keep the existing center-code verification, then provision the
+                        // allowlisted administrator profile in Neon using the Firebase ID token.
+                        TalimNazoratiApi(auth).saveMyProfile(displayName)
+                        val (centerId, adminKey) = result.getOrThrow()
+                        prefs.saveAdminSession(centerId, adminKey)
+                        Result.success(Unit)
+                    } catch (error: Exception) {
+                        Result.failure(
+                            IllegalStateException(
+                                "Markaz kodi tasdiqlandi, ammo Neon profilini saqlashda xatolik: ${error.message ?: "server bilan aloqa yo‘q"}"
+                            )
+                        )
+                    }
                 } else {
                     Result.failure(result.exceptionOrNull() ?: IllegalStateException("Kirish amalga oshmadi"))
                 }
