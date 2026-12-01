@@ -1,5 +1,6 @@
 name: Build Android APK
 
+# Rebuild requested to publish a fresh downloadable APK artifact.
 on:
   push:
     branches: [main]
