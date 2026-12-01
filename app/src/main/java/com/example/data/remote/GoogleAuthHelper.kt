@@ -55,14 +55,26 @@ object GoogleAuthHelper {
             onUnauthenticated()
             return
         }
-        val googleIdOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(true)
-            .setServerClientId(clientId)
-            .setAutoSelectEnabled(true)
-            .build()
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(googleIdOption)
-            .build()
+        // An empty OAuth client ID must not be passed to Credential Manager.
+        // Firebase can still initialize and the app can show its normal login screen.
+        if (clientId.isBlank()) {
+            onUnauthenticated()
+            return
+        }
+        val request = try {
+            val googleIdOption = GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(true)
+                .setServerClientId(clientId)
+                .setAutoSelectEnabled(true)
+                .build()
+            GetCredentialRequest.Builder()
+                .addCredentialOption(googleIdOption)
+                .build()
+        } catch (e: Exception) {
+            Log.w(TAG, "Auto sign-in is not configured; showing login screen", e)
+            onUnauthenticated()
+            return
+        }
         scope.launch {
             try {
                 val cred = credentialManager.getCredential(context, request).credential
@@ -93,10 +105,20 @@ object GoogleAuthHelper {
             onAuthError("Google Sign-In sozlamasi topilmadi: default_web_client_id mavjud emas.")
             return
         }
-        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-        val request = GetCredentialRequest.Builder()
-            .addCredentialOption(signInOption)
-            .build()
+        if (clientId.isBlank()) {
+            onAuthError("Google orqali kirish hali sozlanmagan. Firebase loyihasida Web OAuth Client ID kiriting.")
+            return
+        }
+        val request = try {
+            val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+            GetCredentialRequest.Builder()
+                .addCredentialOption(signInOption)
+                .build()
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not prepare Google Sign-In request", e)
+            onAuthError(e.localizedMessage ?: "Google orqali kirish sozlamasi noto'g'ri")
+            return
+        }
         scope.launch {
             try {
                 val cred = credentialManager.getCredential(context, request).credential
