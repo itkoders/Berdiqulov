@@ -1,0 +1,438 @@
+import os
+from contextlib import asynccontextmanager
+from typing import Optional
+from uuid import UUID
+
+import jwt
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jwt import PyJWKClient
+from pydantic import BaseModel, Field
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+DATABASE_URL = os.getenv("DATABASE_URL")
+FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "neuron-talim-nazorati")
+ADMIN_EMAILS = {x.strip().lower() for x in os.getenv("ADMIN_EMAILS", "").split(",") if x.strip()}
+JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
+jwks = PyJWKClient(JWKS_URL, cache_keys=True)
+pool: Optional[ConnectionPool] = None
+bearer = HTTPBearer(auto_error=False)
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global pool
+    if DATABASE_URL:
+        pool = ConnectionPool(conninfo=DATABASE_URL, min_size=1, max_size=5, kwargs={"row_factory": dict_row}, open=True)
+    yield
+    if pool:
+        pool.close()
+
+app = FastAPI(title="Talim Nazorati API", version="1.1.0", lifespan=lifespan)
+
+def db_pool() -> ConnectionPool:
+    if pool is None:
+        raise HTTPException(status_code=503, detail="Database is not configured")
+    return pool
+
+def current_user(credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer)):
+    if not credentials or credentials.scheme.lower() != "bearer":
+        raise HTTPException(status_code=401, detail="Firebase ID token required")
+    try:
+        key = jwks.get_signing_key_from_jwt(credentials.credentials).key
+        claims = jwt.decode(
+            credentials.credentials, key, algorithms=["RS256"],
+            audience=FIREBASE_PROJECT_ID,
+            issuer=f"https://securetoken.google.com/{FIREBASE_PROJECT_ID}",
+            options={"require": ["exp", "iat", "sub", "auth_time"]},
+        )
+        if not claims.get("sub"):
+            raise ValueError("Missing Firebase UID")
+        return claims
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid or expired Firebase token")
+
+def profile_for(claims, database):
+    with database.connection() as conn:
+        row = conn.execute(
+            "SELECT id, firebase_uid, full_name, phone, email, role, is_active FROM app_users WHERE firebase_uid=%s",
+            (claims["sub"],),
+        ).fetchone()
+    if not row or not row["is_active"]:
+        raise HTTPException(status_code=403, detail="Profile is not active")
+    return row
+
+def require_roles(*roles):
+    def dependency(claims=Depends(current_user), database=Depends(db_pool)):
+        profile = profile_for(claims, database)
+        if roles and profile["role"] not in roles:
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        return {"claims": claims, "profile": profile}
+    return dependency
+
+def teacher_for(profile, conn):
+    teacher = conn.execute("SELECT id FROM teachers WHERE user_id=%s", (profile["id"],)).fetchone()
+    if not teacher:
+        raise HTTPException(status_code=403, detail="Teacher profile is not configured")
+    return teacher["id"]
+
+def can_access_student(conn, profile, student_id: UUID):
+    if profile["role"] == "admin":
+        return
+    if profile["role"] == "student":
+        row = conn.execute("SELECT id FROM students WHERE id=%s AND user_id=%s", (student_id, profile["id"])).fetchone()
+    elif profile["role"] == "parent":
+        row = conn.execute(
+            "SELECT s.id FROM students s JOIN parent_student_links p ON p.student_id=s.id WHERE s.id=%s AND p.parent_user_id=%s",
+            (student_id, profile["id"]),
+        ).fetchone()
+    elif profile["role"] == "teacher":
+        row = conn.execute(
+            """SELECT s.id FROM students s
+               JOIN enrollments e ON e.student_id=s.id AND e.status='active'
+               JOIN study_groups g ON g.id=e.group_id
+               JOIN teachers t ON t.id=g.teacher_id
+               WHERE s.id=%s AND t.user_id=%s""",
+            (student_id, profile["id"]),
+        ).fetchone()
+    else:
+        row = None
+    if not row:
+        raise HTTPException(status_code=403, detail="You cannot access this student's records")
+
+def teacher_group_check(conn, profile, group_id: UUID, student_id: UUID):
+    teacher_id = teacher_for(profile, conn)
+    row = conn.execute(
+        """SELECT 1 FROM study_groups g
+           JOIN enrollments e ON e.group_id=g.id AND e.status='active'
+           WHERE g.id=%s AND g.teacher_id=%s AND e.student_id=%s AND g.is_active=TRUE""",
+        (group_id, teacher_id, student_id),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=403, detail="Student is not enrolled in your active group")
+    return teacher_id
+
+class ProfileInput(BaseModel):
+    full_name: str = Field(min_length=2, max_length=160)
+    phone: Optional[str] = Field(default=None, max_length=40)
+
+class StudentInput(BaseModel):
+    firebase_uid: str = Field(min_length=5, max_length=160)
+    full_name: str = Field(min_length=2, max_length=160)
+    phone: Optional[str] = Field(default=None, max_length=40)
+    email: Optional[str] = Field(default=None, max_length=254)
+    student_code: Optional[str] = Field(default=None, max_length=80)
+
+class TeacherInput(BaseModel):
+    firebase_uid: str = Field(min_length=5, max_length=160)
+    full_name: str = Field(min_length=2, max_length=160)
+    phone: Optional[str] = Field(default=None, max_length=40)
+    email: Optional[str] = Field(default=None, max_length=254)
+    bio: Optional[str] = Field(default=None, max_length=2000)
+
+class GroupInput(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    teacher_id: Optional[UUID] = None
+    course_id: Optional[UUID] = None
+    schedule_text: Optional[str] = Field(default=None, max_length=500)
+
+class ScoreInput(BaseModel):
+    student_id: UUID
+    group_id: UUID
+    points: float = Field(ge=0, le=100000)
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+class AttendanceInput(BaseModel):
+    student_id: UUID
+    group_id: UUID
+    status: str
+    note: Optional[str] = Field(default=None, max_length=500)
+
+class PaymentInput(BaseModel):
+    student_id: UUID
+    amount: float = Field(gt=0, le=100000000000)
+    payment_date: Optional[str] = None
+    period_month: Optional[str] = None
+    method: Optional[str] = Field(default=None, max_length=80)
+    status: str = "paid"
+    note: Optional[str] = Field(default=None, max_length=500)
+
+@app.get("/")
+def root():
+    return {"service": "Talim Nazorati API", "status": "ok"}
+
+@app.get("/health")
+def health(database=Depends(db_pool)):
+    with database.connection() as conn:
+        conn.execute("SELECT 1")
+    return {"status": "ok", "database": "connected"}
+
+@app.get("/v1/me")
+def get_me(session=Depends(current_user), database=Depends(db_pool)):
+    with database.connection() as conn:
+        row = conn.execute(
+            "SELECT id, firebase_uid, full_name, phone, email, role, is_active, created_at FROM app_users WHERE firebase_uid=%s",
+            (session["sub"],),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Profile not registered")
+    return row
+
+@app.post("/v1/me")
+def upsert_me(payload: ProfileInput, session=Depends(current_user), database=Depends(db_pool)):
+    uid = session["sub"]
+    email = (session.get("email") or "").strip().lower() or None
+    verified = bool(session.get("email_verified"))
+    role = "admin" if verified and email and email in ADMIN_EMAILS else "student"
+    with database.connection() as conn:
+        row = conn.execute(
+            """INSERT INTO app_users(firebase_uid,full_name,phone,email,role)
+               VALUES(%s,%s,%s,%s,%s)
+               ON CONFLICT(firebase_uid) DO UPDATE SET
+                 full_name=EXCLUDED.full_name,
+                 phone=COALESCE(EXCLUDED.phone,app_users.phone),
+                 email=COALESCE(EXCLUDED.email,app_users.email),
+                 updated_at=NOW()
+               RETURNING id,firebase_uid,full_name,phone,email,role,is_active,created_at""",
+            (uid, payload.full_name.strip(), payload.phone, email, role),
+        ).fetchone()
+        if row["role"] == "student":
+            conn.execute("INSERT INTO students(user_id) VALUES(%s) ON CONFLICT(user_id) DO NOTHING", (row["id"],))
+    return row
+
+@app.get("/v1/students")
+def list_students(session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
+    profile=session["profile"]
+    with database.connection() as conn:
+        if profile["role"]=="admin":
+            rows=conn.execute(
+                """SELECT s.id,s.student_code,u.full_name,u.phone,u.email,s.created_at
+                   FROM students s JOIN app_users u ON u.id=s.user_id
+                   WHERE u.is_active=TRUE ORDER BY u.full_name"""
+            ).fetchall()
+        else:
+            rows=conn.execute(
+                """SELECT DISTINCT s.id,s.student_code,u.full_name,u.phone,u.email,s.created_at
+                   FROM students s JOIN app_users u ON u.id=s.user_id
+                   JOIN enrollments e ON e.student_id=s.id AND e.status='active'
+                   JOIN study_groups g ON g.id=e.group_id
+                   JOIN teachers t ON t.id=g.teacher_id
+                   WHERE t.user_id=%s AND u.is_active=TRUE ORDER BY u.full_name""",
+                (profile["id"],),
+            ).fetchall()
+    return rows
+
+@app.post("/v1/admin/students", status_code=201)
+def create_student(payload: StudentInput, session=Depends(require_roles("admin")), database=Depends(db_pool)):
+    with database.connection() as conn:
+        user=conn.execute(
+            """INSERT INTO app_users(firebase_uid,full_name,phone,email,role)
+               VALUES(%s,%s,%s,%s,'student')
+               ON CONFLICT(firebase_uid) DO UPDATE SET full_name=EXCLUDED.full_name,
+                 phone=EXCLUDED.phone,email=EXCLUDED.email,updated_at=NOW()
+               RETURNING id""",
+            (payload.firebase_uid,payload.full_name.strip(),payload.phone,payload.email),
+        ).fetchone()
+        student=conn.execute(
+            """INSERT INTO students(user_id,student_code) VALUES(%s,%s)
+               ON CONFLICT(user_id) DO UPDATE SET student_code=EXCLUDED.student_code
+               RETURNING id,student_code,user_id""",
+            (user["id"],payload.student_code),
+        ).fetchone()
+    return student
+
+@app.post("/v1/admin/teachers", status_code=201)
+def create_teacher(payload: TeacherInput, session=Depends(require_roles("admin")), database=Depends(db_pool)):
+    with database.connection() as conn:
+        user=conn.execute(
+            """INSERT INTO app_users(firebase_uid,full_name,phone,email,role)
+               VALUES(%s,%s,%s,%s,'teacher')
+               ON CONFLICT(firebase_uid) DO UPDATE SET full_name=EXCLUDED.full_name,
+                 phone=EXCLUDED.phone,email=EXCLUDED.email,role='teacher',updated_at=NOW()
+               RETURNING id""",
+            (payload.firebase_uid,payload.full_name.strip(),payload.phone,payload.email),
+        ).fetchone()
+        teacher=conn.execute(
+            """INSERT INTO teachers(user_id,bio) VALUES(%s,%s)
+               ON CONFLICT(user_id) DO UPDATE SET bio=EXCLUDED.bio
+               RETURNING id,user_id,bio""",
+            (user["id"],payload.bio),
+        ).fetchone()
+    return teacher
+
+@app.post("/v1/admin/groups", status_code=201)
+def create_group(payload: GroupInput, session=Depends(require_roles("admin")), database=Depends(db_pool)):
+    with database.connection() as conn:
+        if payload.teacher_id and not conn.execute("SELECT id FROM teachers WHERE id=%s",(payload.teacher_id,)).fetchone():
+            raise HTTPException(status_code=404,detail="Teacher not found")
+        if payload.course_id and not conn.execute("SELECT id FROM courses WHERE id=%s",(payload.course_id,)).fetchone():
+            raise HTTPException(status_code=404,detail="Course not found")
+        return conn.execute(
+            """INSERT INTO study_groups(name,teacher_id,course_id,schedule_text)
+               VALUES(%s,%s,%s,%s) RETURNING id,name,teacher_id,course_id,schedule_text,is_active""",
+            (payload.name.strip(),payload.teacher_id,payload.course_id,payload.schedule_text),
+        ).fetchone()
+
+@app.post("/v1/scores", status_code=201)
+def add_score(payload: ScoreInput, session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
+    profile=session["profile"]
+    with database.connection() as conn:
+        if profile["role"]=="teacher":
+            teacher_id=teacher_group_check(conn,profile,payload.group_id,payload.student_id)
+        else:
+            teacher_id=None
+            if not conn.execute("SELECT id FROM students WHERE id=%s",(payload.student_id,)).fetchone():
+                raise HTTPException(status_code=404,detail="Student not found")
+        return conn.execute(
+            """INSERT INTO scores(student_id,group_id,teacher_id,points,reason)
+               VALUES(%s,%s,%s,%s,%s)
+               RETURNING id,student_id,group_id,teacher_id,points,reason,created_at""",
+            (payload.student_id,payload.group_id,teacher_id,payload.points,payload.reason),
+        ).fetchone()
+
+@app.get("/v1/scores")
+def list_scores(student_id: Optional[UUID]=Query(default=None), session=Depends(current_user), database=Depends(db_pool)):
+    profile=profile_for(session,database)
+    with database.connection() as conn:
+        if profile["role"] in ("student","parent"):
+            if student_id is None:
+                if profile["role"]=="student":
+                    own=conn.execute("SELECT id FROM students WHERE user_id=%s",(profile["id"],)).fetchone()
+                    if not own: return []
+                    student_id=own["id"]
+                else:
+                    linked=conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s ORDER BY created_at",(profile["id"],)).fetchall()
+                    ids=[x["student_id"] for x in linked]
+                    if not ids: return []
+                    return conn.execute(
+                        "SELECT id,student_id,group_id,teacher_id,points,reason,created_at FROM scores WHERE student_id=ANY(%s) ORDER BY created_at DESC LIMIT 500",
+                        (ids,),
+                    ).fetchall()
+            can_access_student(conn,profile,student_id)
+        elif profile["role"]=="teacher":
+            if student_id:
+                can_access_student(conn,profile,student_id)
+                return conn.execute(
+                    """SELECT id,student_id,group_id,teacher_id,points,reason,created_at FROM scores
+                       WHERE student_id=%s AND teacher_id=(SELECT id FROM teachers WHERE user_id=%s)
+                       ORDER BY created_at DESC LIMIT 500""",(student_id,profile["id"])
+                ).fetchall()
+            return conn.execute(
+                """SELECT sc.id,sc.student_id,sc.group_id,sc.teacher_id,sc.points,sc.reason,sc.created_at
+                   FROM scores sc JOIN teachers t ON t.id=sc.teacher_id
+                   WHERE t.user_id=%s ORDER BY sc.created_at DESC LIMIT 500""",(profile["id"],)
+            ).fetchall()
+        if student_id:
+            return conn.execute(
+                "SELECT id,student_id,group_id,teacher_id,points,reason,created_at FROM scores WHERE student_id=%s ORDER BY created_at DESC LIMIT 500",
+                (student_id,),
+            ).fetchall()
+        return conn.execute(
+            "SELECT id,student_id,group_id,teacher_id,points,reason,created_at FROM scores ORDER BY created_at DESC LIMIT 500"
+        ).fetchall()
+
+@app.post("/v1/attendance", status_code=201)
+def add_attendance(payload: AttendanceInput, session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
+    if payload.status not in {"present","absent","late","excused"}:
+        raise HTTPException(status_code=422,detail="Invalid attendance status")
+    profile=session["profile"]
+    with database.connection() as conn:
+        if profile["role"]=="teacher":
+            teacher_id=teacher_group_check(conn,profile,payload.group_id,payload.student_id)
+        else:
+            teacher_id=None
+            if not conn.execute("SELECT id FROM students WHERE id=%s",(payload.student_id,)).fetchone():
+                raise HTTPException(status_code=404,detail="Student not found")
+        return conn.execute(
+            """INSERT INTO attendance(student_id,group_id,teacher_id,attendance_date,status,note)
+               VALUES(%s,%s,%s,CURRENT_DATE,%s,%s)
+               ON CONFLICT(student_id,group_id,attendance_date) DO UPDATE SET
+                 teacher_id=EXCLUDED.teacher_id,status=EXCLUDED.status,note=EXCLUDED.note
+               RETURNING id,student_id,group_id,teacher_id,attendance_date,status,note,created_at""",
+            (payload.student_id,payload.group_id,teacher_id,payload.status,payload.note),
+        ).fetchone()
+
+@app.get("/v1/attendance")
+def list_attendance(student_id: Optional[UUID]=Query(default=None), session=Depends(current_user), database=Depends(db_pool)):
+    profile=profile_for(session,database)
+    with database.connection() as conn:
+        if profile["role"] in ("student","parent"):
+            if student_id is None:
+                if profile["role"]=="student":
+                    own=conn.execute("SELECT id FROM students WHERE user_id=%s",(profile["id"],)).fetchone()
+                    if not own: return []
+                    student_id=own["id"]
+                else:
+                    linked=conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s",(profile["id"],)).fetchall()
+                    ids=[x["student_id"] for x in linked]
+                    if not ids: return []
+                    return conn.execute(
+                        "SELECT id,student_id,group_id,teacher_id,attendance_date,status,note,created_at FROM attendance WHERE student_id=ANY(%s) ORDER BY attendance_date DESC LIMIT 500",
+                        (ids,),
+                    ).fetchall()
+            can_access_student(conn,profile,student_id)
+        elif profile["role"]=="teacher":
+            if student_id:
+                can_access_student(conn,profile,student_id)
+                return conn.execute(
+                    """SELECT id,student_id,group_id,teacher_id,attendance_date,status,note,created_at
+                       FROM attendance WHERE student_id=%s AND teacher_id=(SELECT id FROM teachers WHERE user_id=%s)
+                       ORDER BY attendance_date DESC LIMIT 500""",(student_id,profile["id"])
+                ).fetchall()
+            return conn.execute(
+                """SELECT a.id,a.student_id,a.group_id,a.teacher_id,a.attendance_date,a.status,a.note,a.created_at
+                   FROM attendance a JOIN teachers t ON t.id=a.teacher_id
+                   WHERE t.user_id=%s ORDER BY a.attendance_date DESC LIMIT 500""",(profile["id"],)
+            ).fetchall()
+        if student_id:
+            return conn.execute(
+                "SELECT id,student_id,group_id,teacher_id,attendance_date,status,note,created_at FROM attendance WHERE student_id=%s ORDER BY attendance_date DESC LIMIT 500",
+                (student_id,),
+            ).fetchall()
+        return conn.execute(
+            "SELECT id,student_id,group_id,teacher_id,attendance_date,status,note,created_at FROM attendance ORDER BY attendance_date DESC LIMIT 500"
+        ).fetchall()
+
+@app.post("/v1/admin/payments", status_code=201)
+def add_payment(payload: PaymentInput, session=Depends(require_roles("admin")), database=Depends(db_pool)):
+    if payload.status not in {"paid","pending","cancelled","refunded"}:
+        raise HTTPException(status_code=422,detail="Invalid payment status")
+    with database.connection() as conn:
+        if not conn.execute("SELECT id FROM students WHERE id=%s",(payload.student_id,)).fetchone():
+            raise HTTPException(status_code=404,detail="Student not found")
+        return conn.execute(
+            """INSERT INTO payments(student_id,amount,payment_date,period_month,method,status,note)
+               VALUES(%s,%s,COALESCE(%s::date,CURRENT_DATE),%s::date,%s,%s,%s)
+               RETURNING id,student_id,amount,currency,payment_date,period_month,method,status,note,created_at""",
+            (payload.student_id,payload.amount,payload.payment_date,payload.period_month,payload.method,payload.status,payload.note),
+        ).fetchone()
+
+@app.get("/v1/payments")
+def list_payments(student_id: Optional[UUID]=Query(default=None), session=Depends(current_user), database=Depends(db_pool)):
+    profile=profile_for(session,database)
+    with database.connection() as conn:
+        if profile["role"] in ("student","parent"):
+            if student_id is None:
+                if profile["role"]=="student":
+                    own=conn.execute("SELECT id FROM students WHERE user_id=%s",(profile["id"],)).fetchone()
+                    if not own: return []
+                    student_id=own["id"]
+                else:
+                    linked=conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s",(profile["id"],)).fetchall()
+                    ids=[x["student_id"] for x in linked]
+                    if not ids: return []
+                    return conn.execute(
+                        "SELECT id,student_id,amount,currency,payment_date,period_month,method,status,note,created_at FROM payments WHERE student_id=ANY(%s) ORDER BY payment_date DESC LIMIT 500",
+                        (ids,),
+                    ).fetchall()
+            can_access_student(conn,profile,student_id)
+        elif profile["role"]=="teacher":
+            raise HTTPException(status_code=403,detail="Teachers cannot access payment records")
+        if student_id:
+            return conn.execute(
+                "SELECT id,student_id,amount,currency,payment_date,period_month,method,status,note,created_at FROM payments WHERE student_id=%s ORDER BY payment_date DESC LIMIT 500",
+                (student_id,),
+            ).fetchall()
+        return conn.execute(
+            "SELECT id,student_id,amount,currency,payment_date,period_month,method,status,note,created_at FROM payments ORDER BY payment_date DESC LIMIT 500"
+        ).fetchall()
