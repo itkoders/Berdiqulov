@@ -183,7 +183,7 @@ def upsert_me(payload: ProfileInput, session=Depends(current_user), database=Dep
     uid = session["sub"]
     email = (session.get("email") or "").strip().lower() or None
     verified = bool(session.get("email_verified"))
-    role = "admin" if verified and email and email in ADMIN_EMAILS else "student"
+    role = "admin" if verified and email and email in ADMIN_EMAILS else "teacher"
     with database.connection() as conn:
         row = conn.execute(
             """INSERT INTO app_users(firebase_uid,full_name,phone,email,role)
@@ -196,8 +196,8 @@ def upsert_me(payload: ProfileInput, session=Depends(current_user), database=Dep
                RETURNING id,firebase_uid,full_name,phone,email,role,is_active,created_at""",
             (uid, payload.full_name.strip(), payload.phone, email, role),
         ).fetchone()
-        if row["role"] == "student":
-            conn.execute("INSERT INTO students(user_id) VALUES(%s) ON CONFLICT(user_id) DO NOTHING", (row["id"],))
+        if row["role"] == "teacher":
+            conn.execute("INSERT INTO teachers(user_id) VALUES(%s) ON CONFLICT(user_id) DO NOTHING", (row["id"],))
     return row
 
 @app.get("/v1/students")
