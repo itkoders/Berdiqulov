@@ -183,21 +183,32 @@ def upsert_me(payload: ProfileInput, session=Depends(current_user), database=Dep
     uid = session["sub"]
     email = (session.get("email") or "").strip().lower() or None
     verified = bool(session.get("email_verified"))
-    role = "admin" if verified and email and email in ADMIN_EMAILS else "teacher"
+    # Never grant teacher/admin privileges to an arbitrary Google account.
+    # The first profile can only be provisioned for a verified allowlisted admin.
+    if not (verified and email and email in ADMIN_EMAILS):
+        raise HTTPException(status_code=403, detail="Hisob hali administrator sifatida tasdiqlanmagan. Markaz administratori bilan bog'laning.")
     with database.connection() as conn:
-        row = conn.execute(
-            """INSERT INTO app_users(firebase_uid,full_name,phone,email,role)
-               VALUES(%s,%s,%s,%s,%s)
-               ON CONFLICT(firebase_uid) DO UPDATE SET
-                 full_name=EXCLUDED.full_name,
-                 phone=COALESCE(EXCLUDED.phone,app_users.phone),
-                 email=COALESCE(EXCLUDED.email,app_users.email),
-                 updated_at=NOW()
-               RETURNING id,firebase_uid,full_name,phone,email,role,is_active,created_at""",
-            (uid, payload.full_name.strip(), payload.phone, email, role),
+        existing = conn.execute(
+            "SELECT id,firebase_uid,full_name,phone,email,role,is_active,created_at FROM app_users WHERE firebase_uid=%s",
+            (uid,),
         ).fetchone()
-        if row["role"] == "teacher":
-            conn.execute("INSERT INTO teachers(user_id) VALUES(%s) ON CONFLICT(user_id) DO NOTHING", (row["id"],))
+        if existing:
+            if existing["role"] != "admin" or not existing["is_active"]:
+                raise HTTPException(status_code=403, detail="Ushbu profil administrator ruxsatiga ega emas.")
+            row = conn.execute(
+                """UPDATE app_users SET full_name=%s,
+                   phone=COALESCE(%s,phone), email=COALESCE(%s,email), updated_at=NOW()
+                   WHERE firebase_uid=%s
+                   RETURNING id,firebase_uid,full_name,phone,email,role,is_active,created_at""",
+                (payload.full_name.strip(), payload.phone, email, uid),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """INSERT INTO app_users(firebase_uid,full_name,phone,email,role)
+                   VALUES(%s,%s,%s,%s,'admin')
+                   RETURNING id,firebase_uid,full_name,phone,email,role,is_active,created_at""",
+                (uid, payload.full_name.strip(), payload.phone, email),
+            ).fetchone()
     return row
 
 @app.get("/v1/students")
