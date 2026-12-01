@@ -1,0 +1,153 @@
+package com.example.data.remote
+
+import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/**
+ * Authenticated client for the Ta'lim Nazorati FastAPI backend.
+ *
+ * Firebase remains responsible for sign-in. The backend verifies the Firebase ID token
+ * and reads/writes application data in Neon PostgreSQL.
+ */
+class TalimNazoratiApi(
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private val client: OkHttpClient = defaultClient
+) {
+    companion object {
+        private const val BASE_URL = "https://talim-nazorati-api-sjj5.onrender.com"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        private val defaultClient = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    suspend fun getMyProfile(): JSONObject =
+        JSONObject(request("GET", "/v1/me"))
+
+    suspend fun saveMyProfile(fullName: String, phone: String? = null): JSONObject {
+        require(fullName.isNotBlank()) { "Ism-familiya kiritilishi kerak." }
+        val payload = JSONObject().put("full_name", fullName.trim())
+        if (!phone.isNullOrBlank()) payload.put("phone", phone.trim())
+        return JSONObject(request("POST", "/v1/me", payload))
+    }
+
+    suspend fun listStudents(): JSONArray =
+        JSONArray(request("GET", "/v1/students"))
+
+    suspend fun createStudent(
+        firebaseUid: String,
+        fullName: String,
+        phone: String? = null,
+        email: String? = null,
+        studentCode: String? = null
+    ): JSONObject {
+        val payload = JSONObject()
+            .put("firebase_uid", firebaseUid)
+            .put("full_name", fullName.trim())
+        if (!phone.isNullOrBlank()) payload.put("phone", phone.trim())
+        if (!email.isNullOrBlank()) payload.put("email", email.trim())
+        if (!studentCode.isNullOrBlank()) payload.put("student_code", studentCode.trim())
+        return JSONObject(request("POST", "/v1/admin/students", payload))
+    }
+
+    suspend fun addScore(
+        studentId: String,
+        groupId: String,
+        points: Double,
+        reason: String? = null
+    ): JSONObject {
+        val payload = JSONObject()
+            .put("student_id", studentId)
+            .put("group_id", groupId)
+            .put("points", points)
+        if (!reason.isNullOrBlank()) payload.put("reason", reason.trim())
+        return JSONObject(request("POST", "/v1/scores", payload))
+    }
+
+    suspend fun listScores(studentId: String? = null): JSONArray {
+        val path = if (studentId.isNullOrBlank()) {
+            "/v1/scores"
+        } else {
+            "/v1/scores?student_id=$studentId"
+        }
+        return JSONArray(request("GET", path))
+    }
+
+    suspend fun markAttendance(
+        studentId: String,
+        groupId: String,
+        status: String,
+        note: String? = null
+    ): JSONObject {
+        val payload = JSONObject()
+            .put("student_id", studentId)
+            .put("group_id", groupId)
+            .put("status", status)
+        if (!note.isNullOrBlank()) payload.put("note", note.trim())
+        return JSONObject(request("POST", "/v1/attendance", payload))
+    }
+
+    suspend fun listAttendance(studentId: String? = null): JSONArray {
+        val path = if (studentId.isNullOrBlank()) {
+            "/v1/attendance"
+        } else {
+            "/v1/attendance?student_id=$studentId"
+        }
+        return JSONArray(request("GET", path))
+    }
+
+    private suspend fun request(
+        method: String,
+        path: String,
+        payload: JSONObject? = null
+    ): String = withContext(Dispatchers.IO) {
+        val firebaseUser = auth.currentUser
+            ?: throw IllegalStateException("Avval Google hisobingiz orqali tizimga kiring.")
+        val token = firebaseUser.getIdToken(false).await().token
+            ?: throw IllegalStateException("Firebase kirish tokenini olish imkoni bo'lmadi.")
+
+        val builder = Request.Builder()
+            .url(BASE_URL + path)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+
+        val request = when (method) {
+            "GET" -> builder.get().build()
+            "POST" -> builder
+                .post((payload ?: JSONObject()).toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            else -> throw IllegalArgumentException("Qo'llab-quvvatlanmaydigan HTTP usuli: $method")
+        }
+
+        client.newCall(request).execute().use { response ->
+            val responseText = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val detail = try {
+                    JSONObject(responseText).optString("detail", response.message)
+                } catch (_: Exception) {
+                    response.message
+                }
+                throw ApiException(response.code, detail.ifBlank { "Server xatosi" })
+            }
+            responseText
+        }
+    }
+}
+
+class ApiException(
+    val statusCode: Int,
+    override val message: String
+) : IOException(message)
