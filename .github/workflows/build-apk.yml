@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -60,14 +60,26 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Build Debug APK
-        run: gradle --no-daemon --stacktrace assembleDebug
+        run: gradle --no-daemon --stacktrace -PVERSION_CODE=${GITHUB_RUN_NUMBER} assembleDebug
+
+      - name: Prepare update APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/talim-nazorati.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: talim-nazorati-apk
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/talim-nazorati.apk
             debug.keystore
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish latest app release for in-app updates
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: TA'LIM NAZORATI 1.0.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          files: app/build/outputs/apk/debug/talim-nazorati.apk
+          generate_release_notes: true
