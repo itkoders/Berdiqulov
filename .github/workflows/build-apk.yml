@@ -30,17 +30,25 @@ jobs:
       - name: Install Android SDK platform
         run: sdkmanager "platforms;android-36.1" "build-tools;36.0.0"
 
-      - name: Create debug signing keystore
+      - name: Restore stable debug signing keystore
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: talim-nazorati-debug-keystore-v1
+
+      - name: Create debug signing keystore if missing
         run: |
-          keytool -genkeypair -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
       - name: Print debug signing SHA-1
         run: |
