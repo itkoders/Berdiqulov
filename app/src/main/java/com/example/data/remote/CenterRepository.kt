@@ -1104,10 +1104,10 @@ class CenterRepository(
                 fullName = displayName
             )
             val centerId = response.optString("center_id").trim()
-            val adminKey = response.optString(
-                "admin_code_hash",
-                PortalCredentialsGenerator.computeAdminKey(cleanCode)
-            ).trim()
+            // The backend intentionally never returns the stored admin-code hash.
+            // Recompute the deterministic local compatibility key from the entered code.
+            val adminKey = response.optString("admin_code_hash").trim()
+                .ifBlank { PortalCredentialsGenerator.computeAdminKey(cleanCode) }
 
             if (centerId.isBlank() || adminKey.isBlank()) {
                 throw IllegalStateException("Server markaz ma'lumotlarini to'liq qaytarmadi. Qayta urinib ko'ring.")
