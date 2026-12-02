@@ -527,25 +527,27 @@ def get_my_center(session=Depends(current_user), database=Depends(db_pool)):
 
 @app.get("/v1/students")
 def list_students(session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
-    profile=session["profile"]
+    profile = session["profile"]
+    center_id = require_center(profile)
     with database.connection() as conn:
-        if profile["role"]=="admin":
-            rows=conn.execute(
+        if profile["role"] == "admin":
+            return conn.execute(
                 """SELECT s.id,s.student_code,u.full_name,u.phone,u.email,s.created_at
                    FROM students s JOIN app_users u ON u.id=s.user_id
-                   WHERE u.is_active=TRUE ORDER BY u.full_name"""
+                   WHERE s.center_id=%s AND u.center_id=%s AND u.is_active=TRUE
+                   ORDER BY u.full_name""",
+                (center_id, center_id),
             ).fetchall()
-        else:
-            rows=conn.execute(
-                """SELECT DISTINCT s.id,s.student_code,u.full_name,u.phone,u.email,s.created_at
-                   FROM students s JOIN app_users u ON u.id=s.user_id
-                   JOIN enrollments e ON e.student_id=s.id AND e.status='active'
-                   JOIN study_groups g ON g.id=e.group_id
-                   JOIN teachers t ON t.id=g.teacher_id
-                   WHERE t.user_id=%s AND u.is_active=TRUE ORDER BY u.full_name""",
-                (profile["id"],),
-            ).fetchall()
-    return rows
+        return conn.execute(
+            """SELECT DISTINCT s.id,s.student_code,u.full_name,u.phone,u.email,s.created_at
+               FROM students s JOIN app_users u ON u.id=s.user_id
+               JOIN enrollments e ON e.student_id=s.id AND e.status='active' AND e.center_id=s.center_id
+               JOIN study_groups g ON g.id=e.group_id AND g.center_id=s.center_id
+               JOIN teachers t ON t.id=g.teacher_id AND t.center_id=s.center_id
+               WHERE t.user_id=%s AND s.center_id=%s AND u.center_id=%s AND u.is_active=TRUE
+               ORDER BY u.full_name""",
+            (profile["id"], center_id, center_id),
+        ).fetchall()
 
 @app.post("/v1/admin/students", status_code=201)
 def create_student(payload: StudentInput, session=Depends(require_roles("admin")), database=Depends(db_pool)):
@@ -578,41 +580,42 @@ def create_student(payload: StudentInput, session=Depends(require_roles("admin")
 
 @app.get("/v1/admin/teachers")
 def list_teachers(session=Depends(require_roles("admin")), database=Depends(db_pool)):
+    profile = session["profile"]
+    center_id = require_center(profile)
     with database.connection() as conn:
         return conn.execute(
-            """SELECT t.id,t.user_id,t.bio,u.full_name,u.phone,u.email,u.is_active
+            """SELECT t.id,t.user_id,t.bio,t.phone,t.subject,u.full_name,u.phone AS user_phone,u.email,u.is_active
                FROM teachers t JOIN app_users u ON u.id=t.user_id
-               ORDER BY u.full_name"""
+               WHERE t.center_id=%s AND u.center_id=%s
+               ORDER BY u.full_name""",
+            (center_id, center_id),
         ).fetchall()
-
 
 @app.get("/v1/groups")
 def list_groups(session=Depends(current_user), database=Depends(db_pool)):
-    profile=profile_for(session,database)
+    profile = center_profile(session, database)
     with database.connection() as conn:
         if profile["role"] == "admin":
-            rows=conn.execute(
+            return conn.execute(
                 """SELECT g.id,g.name,g.teacher_id,g.course_id,g.schedule_text,g.is_active,
                           u.full_name AS teacher_name
                    FROM study_groups g
-                   LEFT JOIN teachers t ON t.id=g.teacher_id
-                   LEFT JOIN app_users u ON u.id=t.user_id
-                   ORDER BY g.name"""
+                   LEFT JOIN teachers t ON t.id=g.teacher_id AND t.center_id=g.center_id
+                   LEFT JOIN app_users u ON u.id=t.user_id AND u.center_id=g.center_id
+                   WHERE g.center_id=%s ORDER BY g.name""",
+                (profile["center_id"],),
             ).fetchall()
-        elif profile["role"] == "teacher":
-            rows=conn.execute(
+        if profile["role"] == "teacher":
+            return conn.execute(
                 """SELECT g.id,g.name,g.teacher_id,g.course_id,g.schedule_text,g.is_active,
                           u.full_name AS teacher_name
                    FROM study_groups g
-                   JOIN teachers t ON t.id=g.teacher_id
-                   JOIN app_users u ON u.id=t.user_id
-                   WHERE t.user_id=%s ORDER BY g.name""",
-                (profile["id"],),
+                   JOIN teachers t ON t.id=g.teacher_id AND t.center_id=g.center_id
+                   JOIN app_users u ON u.id=t.user_id AND u.center_id=g.center_id
+                   WHERE t.user_id=%s AND g.center_id=%s ORDER BY g.name""",
+                (profile["id"], profile["center_id"]),
             ).fetchall()
-        else:
-            raise HTTPException(status_code=403, detail="Insufficient permissions")
-    return rows
-
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
 
 @app.post("/v1/admin/teachers", status_code=201)
 def create_teacher(payload: TeacherInput, session=Depends(require_roles("admin")), database=Depends(db_pool)):
