@@ -950,9 +950,11 @@ def list_notifications(session=Depends(current_user), database=Depends(db_pool))
 def create_notification(payload: NotificationInput, session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
     profile=center_profile(session,database)
     with database.connection() as conn:
-        teacher_id=teacher_group_check(conn,profile,conn.execute("SELECT group_id FROM enrollments WHERE student_id=%s AND status='active' LIMIT 1",(payload.student_id,)).fetchone()["group_id"],payload.student_id) if profile["role"]=="teacher" else None
-        if not conn.execute("SELECT 1 FROM students WHERE id=%s AND center_id=%s",(payload.student_id,profile["center_id"])).fetchone():
-            raise HTTPException(status_code=404,detail="O'quvchi topilmadi")
+        student_row = conn.execute("SELECT id FROM students WHERE id=%s AND center_id=%s", (payload.student_id, profile["center_id"])).fetchone()
+        if not student_row:
+            raise HTTPException(status_code=404, detail="O'quvchi topilmadi")
+        if profile["role"] == "teacher":
+            can_access_student(conn, profile, payload.student_id)
         return conn.execute("""INSERT INTO notifications(student_id,type,title,message,is_read,sent_telegram,created_at_epoch,center_id)
             VALUES(%s,%s,%s,%s,FALSE,%s,%s,%s)
             RETURNING id,student_id,type,title,message,is_read,sent_telegram,created_at_epoch,created_at""",
