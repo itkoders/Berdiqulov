@@ -16,11 +16,11 @@ import java.util.concurrent.TimeUnit
 /**
  * Authenticated client for the Ta'lim Nazorati FastAPI backend.
  *
- * Firebase remains responsible for sign-in. The backend verifies the Firebase ID token
- * and reads/writes application data in Neon PostgreSQL.
+ * Supports Neon local-JWT authentication without requiring Firebase. Firebase ID-token
+ * authentication remains an optional compatibility path for existing installations.
  */
 class TalimNazoratiApi(
-    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private val auth: FirebaseAuth? = null,
     private val client: OkHttpClient = defaultClient,
     private val localAccessToken: (() -> String?)? = null
 ) {
@@ -161,8 +161,8 @@ class TalimNazoratiApi(
         // Keep Firebase ID-token auth as a backward-compatible fallback for existing installs.
         val localToken = localAccessToken?.invoke()?.takeIf { it.isNotBlank() }
         val token = localToken ?: run {
-            val firebaseUser = auth.currentUser
-                ?: throw IllegalStateException("Avval login va parol orqali tizimga kiring.")
+            val firebaseUser = auth?.currentUser
+                ?: throw IllegalStateException("Neon tokeni topilmadi. Qayta tizimga kiring.")
             firebaseUser.getIdToken(false).await().token
                 ?: throw IllegalStateException("Kirish tokenini olish imkoni bo'lmadi.")
         }
