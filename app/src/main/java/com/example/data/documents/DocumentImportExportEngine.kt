@@ -398,7 +398,7 @@ object DocumentImportExportEngine {
         rasch: RaschAnalysisResult?,
         monthKey: String
     ): TabularReport {
-        val nf = NumberFormat.getNumberInstance(Locale("uz", "UZ"))
+        val nf = NumberFormat.getNumberInstance(Locale.Builder().setLanguage("uz").setRegion("UZ").build())
         return when (kind) {
             ReportKind.OQUVCHILAR -> TabularReport(
                 title = kind.titleUz,
