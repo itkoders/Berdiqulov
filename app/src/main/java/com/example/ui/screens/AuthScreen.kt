@@ -95,6 +95,37 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
+
+
+private suspend fun ensurePortalFirebaseSession() {
+    if (Firebase.auth.currentUser != null) return
+    suspendCancellableCoroutine<Unit> { continuation ->
+        Firebase.auth.signInAnonymously()
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    if (continuation.isActive) continuation.resume(Unit)
+                } else {
+                    if (continuation.isActive) continuation.resumeWithException(
+                        task.exception ?: IllegalStateException("Firebase anonim kirishi amalga oshmadi.")
+                    )
+                }
+            }
+    }
+}
+
+private fun portalAuthErrorMessage(error: Exception): String {
+    val detail = error.localizedMessage.orEmpty()
+    return if (detail.contains("operation-not-allowed", ignoreCase = true) ||
+        detail.contains("OPERATION_NOT_ALLOWED", ignoreCase = true)
+    ) {
+        "Firebase Console > Authentication > Sign-in method bo‘limida Anonymous kirishni yoqing."
+    } else {
+        detail.ifBlank { "Kabinetga kirishda xatolik. Internetni tekshirib qayta urinib ko‘ring." }
+    }
+}
 
 private enum class AuthEntryMode(
     val titleUz: String,
@@ -651,7 +682,7 @@ fun AuthScreen(
                                         )
                                         Spacer(Modifier.width(8.dp))
                                         Text(
-                                            text = "1) Administrator yaratgan login (masalan: ustoz.karim.482) va kirish kodini (masalan: UK-7394) kiriting. 2) Google hisobingizni tasdiqlang — shundan so‘ng guruh va o‘quvchilaringiz avtomatik ochiladi.",
+                                            text = "1) Administrator yaratgan login (masalan: ustoz.karim.482) va kirish kodini (masalan: UK-7394) kiriting. 2) Google hisobi shart emas — login va kod tasdiqlangach, guruhlaringiz ochiladi.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
@@ -703,8 +734,9 @@ fun AuthScreen(
                                         isLoading = true
                                         onParentAuthFlowStateChanged(true)
 
-                                        val claimInvite: () -> Unit = {
-                                            scope.launch {
+                                        scope.launch {
+                                            try {
+                                                ensurePortalFirebaseSession()
                                                 onBeforeTeacherSignIn()
                                                 val res = onVerifyTeacherInvite(teacherLogin, teacherCode)
                                                 res.onSuccess {
@@ -712,38 +744,16 @@ fun AuthScreen(
                                                     onParentAuthFlowStateChanged(false)
                                                     onAuthSuccess()
                                                 }.onFailure { err ->
-                                                    GoogleAuthHelper.signOut(
-                                                        credentialManager = credentialManager,
-                                                        scope = scope,
-                                                        onSignOutComplete = {
-                                                            isLoading = false
-                                                            onParentAuthFlowStateChanged(false)
-                                                            errorMessage = err.localizedMessage
-                                                                ?: "Login yoki kirish kodi noto‘g‘ri."
-                                                        }
-                                                    )
+                                                    isLoading = false
+                                                    onParentAuthFlowStateChanged(false)
+                                                    errorMessage = err.localizedMessage
+                                                        ?: "Login yoki kirish kodi noto‘g‘ri."
                                                 }
+                                            } catch (err: Exception) {
+                                                isLoading = false
+                                                onParentAuthFlowStateChanged(false)
+                                                errorMessage = portalAuthErrorMessage(err)
                                             }
-                                        }
-
-                                        if (Firebase.auth.currentUser != null) {
-                                            claimInvite()
-                                        } else {
-                                            GoogleAuthHelper.onGoogleSignInClicked(
-                                                context = context,
-                                                credentialManager = credentialManager,
-                                                onAuthSuccess = { claimInvite() },
-                                                onAuthError = { msg ->
-                                                    isLoading = false
-                                                    onParentAuthFlowStateChanged(false)
-                                                    errorMessage = msg
-                                                },
-                                                scope = scope,
-                                                onAuthCancelled = {
-                                                    isLoading = false
-                                                    onParentAuthFlowStateChanged(false)
-                                                }
-                                            )
                                         }
                                     },
                                     enabled = !isLoading,
@@ -841,7 +851,7 @@ fun AuthScreen(
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = "Kirish tartibi: Ustozingiz bergan login (masalan: azizbek.rahimov.482) va kirish kodini (masalan: AR-7394) yozing. So‘ng xavfsizlik uchun Google hisobingizni tasdiqlang.",
+                                        text = "Kirish tartibi: Ustozingiz bergan login (masalan: azizbek.rahimov.482) va kirish kodini (masalan: AR-7394) yozing. Google hisobi talab qilinmaydi; login va kodning o‘zi bilan kirasiz.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
@@ -893,46 +903,24 @@ fun AuthScreen(
                                     isLoading = true
                                     onParentAuthFlowStateChanged(true)
 
-                                    val proceedVerification: () -> Unit = {
-                                        scope.launch {
+                                    scope.launch {
+                                        try {
+                                            ensurePortalFirebaseSession()
                                             val res = onVerifyParentPortal(parentLogin, parentCode)
                                             res.onSuccess {
                                                 isLoading = false
                                                 onParentAuthFlowStateChanged(false)
                                             }.onFailure { err ->
-                                                // Sign out if a parent entered an invalid code so they aren't routed to teacher workspace
-                                                GoogleAuthHelper.signOut(
-                                                    credentialManager = credentialManager,
-                                                    scope = scope,
-                                                    onSignOutComplete = {
-                                                        isLoading = false
-                                                        onParentAuthFlowStateChanged(false)
-                                                        errorMessage = err.localizedMessage
-                                                            ?: "Login yoki kirish kodi noto‘g‘ri."
-                                                    }
-                                                )
+                                                isLoading = false
+                                                onParentAuthFlowStateChanged(false)
+                                                errorMessage = err.localizedMessage
+                                                    ?: "Login yoki kirish kodi noto‘g‘ri."
                                             }
+                                        } catch (err: Exception) {
+                                            isLoading = false
+                                            onParentAuthFlowStateChanged(false)
+                                            errorMessage = portalAuthErrorMessage(err)
                                         }
-                                    }
-
-                                    if (Firebase.auth.currentUser != null) {
-                                        proceedVerification()
-                                    } else {
-                                        GoogleAuthHelper.onGoogleSignInClicked(
-                                            context = context,
-                                            credentialManager = credentialManager,
-                                            onAuthSuccess = { proceedVerification() },
-                                            onAuthError = { msg ->
-                                                isLoading = false
-                                                onParentAuthFlowStateChanged(false)
-                                                errorMessage = msg
-                                            },
-                                            scope = scope,
-                                            onAuthCancelled = {
-                                                isLoading = false
-                                                onParentAuthFlowStateChanged(false)
-                                            }
-                                        )
                                     }
                                 },
                                 enabled = !isLoading,
