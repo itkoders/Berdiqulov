@@ -30,6 +30,21 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Dialog
+import androidx.compose.material3.DialogProperties
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -216,15 +231,7 @@ class MainActivity : ComponentActivity() {
             }
             val (newCode, downloadUrl) = release ?: return@launch
             if (newCode <= installedVersionCode() || newCode <= lastPromptedUpdateCode) return@launch
-            AlertDialog.Builder(this@MainActivity)
-                .setTitle("Yangi versiya mavjud")
-                .setMessage("TA'LIM NAZORATI " + newCode + " versiyasi mavjud. Yangilashni yuklab olasizmi? Yangilash uchun Android tasdig'i talab qilinadi.")
-                .setNegativeButton("Keyinroq", null)
-                .setPositiveButton("Yangilash") { _, _ ->
-                    lastPromptedUpdateCode = newCode
-                    downloadAppUpdate(downloadUrl)
-                }
-                .show()
+            updateInfo = AppUpdateInfo(newCode, downloadUrl)
         }
     }
 
@@ -311,10 +318,23 @@ class MainActivity : ComponentActivity() {
             val themeMode by prefs.themeMode.collectAsStateWithLifecycle(initialValue = AppThemeMode.SYSTEM)
             val openTab by pendingOpenTab.collectAsStateWithLifecycle()
             TalimNazoratiTheme(themeMode = themeMode) {
-                AppContent(
-                    pendingOpenTab = openTab,
-                    onConsumeOpenTab = { pendingOpenTab.value = null }
-                )
+                Box(Modifier.fillMaxSize()) {
+                    AppContent(
+                        pendingOpenTab = openTab,
+                        onConsumeOpenTab = { pendingOpenTab.value = null }
+                    )
+                    updateInfo?.let { update ->
+                        PremiumUpdateDialog(
+                            versionCode = update.versionCode,
+                            onLater = { updateInfo = null },
+                            onUpdate = {
+                                updateInfo = null
+                                lastPromptedUpdateCode = update.versionCode
+                                downloadAppUpdate(update.downloadUrl)
+                            }
+                        )
+                    }
+                }
             }
         }
     }
@@ -1247,4 +1267,111 @@ private fun buildPreviewPortalSnapshot(
             }
         ).toString()
     )
+}
+
+
+@Composable
+private fun PremiumUpdateDialog(
+    versionCode: Long,
+    onLater: () -> Unit,
+    onUpdate: () -> Unit
+) {
+    val transition = rememberInfiniteTransition(label = "updateGlow")
+    val pulse by transition.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.04f,
+        animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
+        label = "pulse"
+    )
+    val rotation by transition.animateFloat(
+        initialValue = -8f,
+        targetValue = 8f,
+        animationSpec = infiniteRepeatable(tween(1800), RepeatMode.Reverse),
+        label = "rotation"
+    )
+    Dialog(
+        onDismissRequest = onLater,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp),
+            shape = RoundedCornerShape(30.dp),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF101D3A)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 18.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xFF183E78), Color(0xFF101D3A), Color(0xFF172A50))
+                        )
+                    )
+                    .padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(118.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color(0xFF1769D2), Color(0xFF32B8E8), Color(0xFF725CFF))
+                            ),
+                            RoundedCornerShape(24.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("✦       ✧       ✦", color = Color.White.copy(alpha = 0.8f))
+                    Icon(
+                        imageVector = Icons.Default.SystemUpdate,
+                        contentDescription = "Yangilanish",
+                        tint = Color.White,
+                        modifier = Modifier.scale(pulse).rotate(rotation).height(58.dp)
+                    )
+                }
+                Text(
+                    text = "YANGI YANGILANISH!",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Color.White
+                )
+                Text(
+                    text = "TA'LIM NAZORATI uchun yangi versiya tayyor",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Color(0xFFDCEBFF)
+                )
+                Text(
+                    text = "VERSIYA 1.0.$versionCode",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color(0xFF71D7FF)
+                )
+                Text(
+                    text = "Yangi imkoniyatlar va yaxshilanishlardan foydalanish uchun ilovani yangilang.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFFCFDDF2)
+                )
+                Button(
+                    onClick = onUpdate,
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                    Spacer(Modifier.padding(horizontal = 4.dp))
+                    Text("HOZIR YANGILASH")
+                }
+                OutlinedButton(
+                    onClick = onLater,
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(18.dp)
+                ) {
+                    Text("Keyinroq", color = Color.White)
+                }
+                Text(
+                    text = "O‘rnatish Android tasdig‘i bilan yakunlanadi",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF9EB5D5)
+                )
+            }
+        }
+    }
 }
