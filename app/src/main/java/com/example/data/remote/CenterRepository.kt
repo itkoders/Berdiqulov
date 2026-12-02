@@ -128,8 +128,7 @@ class CenterRepository(
                     firestoreError?.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ||
                     offlineMessage
                 if (!isTransient || attempt == 3) throw e
-                runCatching { db.terminate().await() }
-                // Re-enable on the next pass after the SDK has restarted its transport.
+                // Retry after the SDK has had time to re-establish its network transport.
             }
         }
         throw lastError ?: IllegalStateException("Firestore serveriga ulanib bo'lmadi.")
