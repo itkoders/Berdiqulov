@@ -1584,6 +1584,9 @@ class CenterRepository(
         val portalKey = PortalCredentialsGenerator.computePortalKey(cleanLogin, cleanCode)
         val path = "parentPortals/$portalKey"
         return try {
+            // Re-enable Firestore networking after lifecycle changes or a prior offline state.
+            // Parent portal sign-in must not rely on the teacher flow having enabled the network.
+            db.enableNetwork().await()
             requireUserId()
             val snap = db.collection("parentPortals").document(portalKey).get().await()
             if (!snap.exists()) {
