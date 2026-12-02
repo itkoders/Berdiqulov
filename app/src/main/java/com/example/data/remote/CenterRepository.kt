@@ -54,7 +54,8 @@ import java.util.UUID
 class CenterRepository(
     dbProvider: () -> FirebaseFirestore,
     localDbProvider: () -> AppDatabase,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val api: TalimNazoratiApi = TalimNazoratiApi(auth)
 ) {
     private val db: FirebaseFirestore by lazy(dbProvider)
     private val localDb: AppDatabase by lazy(localDbProvider)
@@ -66,7 +67,8 @@ class CenterRepository(
     ) : this(
         dbProvider = { db },
         localDbProvider = { localDb },
-        auth = auth
+        auth = auth,
+        api = TalimNazoratiApi(auth)
     )
 
     constructor(context: Context) : this(
@@ -950,140 +952,40 @@ class CenterRepository(
         if (!PortalCredentialsGenerator.isValidAdminCode(cleanCode)) {
             return Result.failure(IllegalArgumentException("Admin kodi kamida 4 ta belgidan iborat bo'lishi kerak."))
         }
-        val adminKey = PortalCredentialsGenerator.computeAdminKey(cleanCode)
-        val path = "adminPortals/$adminKey"
+
         return try {
-            // Restore Firestore networking before checking or creating the Admin portal.
-            db.enableNetwork().await()
-            val uid = requireUserId()
-            val email = auth.currentUser?.email.orEmpty().take(200)
-            val displayName = auth.currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "Administrator"
-            val isBootstrappedEmail = auth.currentUser?.isEmailVerified == true &&
-                email.equals("itkoders@gmail.com", ignoreCase = true)
+            val firebaseUser = auth.currentUser
+                ?: throw IllegalStateException("Avval Google orqali tizimga kiring.")
+            val displayName = firebaseUser.displayName
+                ?.takeIf { it.isNotBlank() }
+                ?: firebaseUser.email?.substringBefore("@")
+                ?: "Administrator"
 
-            val portalRef = db.collection("adminPortals").document(adminKey)
-            val portalSnap = try { portalRef.get().await() } catch (e: FirebaseFirestoreException) {
-                if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) null else throw e
-            }
-
-            if (portalSnap != null && portalSnap.exists()) {
-                val portal = portalSnap.toObject(AdminPortal::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    ?: return Result.failure(IllegalStateException("Admin kirish ma'lumotlari o'qilmadi."))
-                if (!portal.active) {
-                    return Result.failure(IllegalStateException("Bu Admin kodi o'chirib qo'yilgan."))
-                }
-
-                // Atomically self-join center adminUids + memberUids
-                centerDoc(portal.centerId).update(
-                    mapOf(
-                        "memberUids" to FieldValue.arrayUnion(uid),
-                        "adminUids" to FieldValue.arrayUnion(uid),
-                        "lastAdminKey" to adminKey,
-                        "version" to FieldValue.increment(1L),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-
-                syncCoAdminMembershipAcrossCenter(portal.centerId, uid)
-                upsertUserProfileForCenter(uid, email, displayName, portal.centerId, isBootstrappedEmail)
-                return Result.success(portal.centerId to adminKey)
-            }
-
-            // AdminPortal not found for this code: check user's existing/personal center
-            val userRef = db.collection("users").document(uid)
-            val userSnap = try { userRef.get().await() } catch (_: Exception) { null }
-            val existingProfile = userSnap?.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            val candidateCenterId = existingProfile?.centerId?.takeIf { it.isNotBlank() } ?: uid
-            val candidateCenterSnap = try { centerDoc(candidateCenterId).get().await() } catch (_: Exception) { null }
-            val existingCenter = candidateCenterSnap?.toObject(TutoringCenter::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-
-            if (existingCenter != null) {
-                val isOwnerOrAdmin = existingCenter.ownerUid == uid || uid in existingCenter.adminUids || isBootstrappedEmail
-                if (isOwnerOrAdmin) {
-                    if (existingCenter.adminCodeHash.isBlank()) {
-                        // Legacy or first-time setup on owner's existing center: bind this code now
-                        val savedHash = updateAdminAccessCode(existingCenter, cleanCode).getOrThrow()
-                        upsertUserProfileForCenter(uid, email, displayName, existingCenter.id, isBootstrappedEmail)
-                        return Result.success(existingCenter.id to savedHash)
-                    }
-                    return Result.failure(IllegalArgumentException("Admin kirish kodi noto'g'ri! Joriy Admin kodini kiriting."))
-                }
-            }
-
-            // Personal center check if candidateCenterId wasn't uid
-            val personalSnap = if (candidateCenterId != uid) {
-                try { centerDoc(uid).get().await() } catch (_: Exception) { null }
-            } else {
-                candidateCenterSnap
-            }
-            val personalCenter = personalSnap?.toObject(TutoringCenter::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            if (personalCenter != null) {
-                if (personalCenter.adminCodeHash.isBlank()) {
-                    val savedHash = updateAdminAccessCode(personalCenter, cleanCode).getOrThrow()
-                    upsertUserProfileForCenter(uid, email, displayName, personalCenter.id, isBootstrappedEmail)
-                    return Result.success(personalCenter.id to savedHash)
-                }
-                return Result.failure(IllegalArgumentException("Admin kirish kodi noto'g'ri! Joriy Admin kodini kiriting."))
-            }
-
-            // No center exists for uid yet: require explicit new-center creation or bootstrapped admin
-            val requestedName = createNewCenterName?.trim()?.take(120).orEmpty()
-            if (requestedName.isBlank()) {
-                return Result.failure(
-                    IllegalArgumentException("Bunday Admin kodi topilmadi. Agar birinchi marta markaz ochayotgan bo'lsangiz, 'Yangi markaz va kod yaratish' tugmasini tanlang.")
-                )
-            }
-
-            val centerPayload = mapOf(
-                "ownerUid" to uid,
-                "name" to requestedName,
-                "memberUids" to listOf(uid),
-                "adminUids" to listOf(uid),
-                "adminCodeHash" to adminKey,
-                "lastAdminKey" to adminKey,
-                "testWeight" to 50L,
-                "attendanceWeight" to 25L,
-                "homeworkWeight" to 25L,
-                "parentPortalEnabled" to true,
-                "version" to 1L,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
+            // Admin center creation and code lookup are stored in Neon, not Firestore.
+            val response = api.createOrJoinAdminCenter(
+                centerName = createNewCenterName?.trim()?.takeIf { it.isNotBlank() },
+                adminCode = cleanCode,
+                fullName = displayName
             )
-            centerDoc(uid).set(centerPayload).await()
+            val centerId = response.optString("center_id").trim()
+            val adminKey = response.optString(
+                "admin_code_hash",
+                PortalCredentialsGenerator.computeAdminKey(cleanCode)
+            ).trim()
 
-            val portalPayload = mapOf(
-                "ownerUid" to uid,
-                "teacherUid" to uid,
-                "memberUids" to listOf(uid),
-                "centerId" to uid,
-                "centerName" to requestedName,
-                "active" to true,
-                "version" to 1L,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            portalRef.set(portalPayload).await()
-            upsertUserProfileForCenter(uid, email, displayName, uid, isBootstrappedEmail)
-
-            Result.success(uid to adminKey)
+            if (centerId.isBlank() || adminKey.isBlank()) {
+                throw IllegalStateException("Server markaz ma'lumotlarini to'liq qaytarmadi. Qayta urinib ko'ring.")
+            }
+            Result.success(centerId to adminKey)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            val firestoreCode = generateSequence<Throwable>(e) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()?.code
-            val msg = when (firestoreCode) {
-                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
-                    "Admin kirish kodi noto'g'ri yoki Firebase ruxsati berilmagan. Firestore Rules sozlamasini tekshiring."
-                FirebaseFirestoreException.Code.UNAVAILABLE,
-                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
-                    "Firebase Firestore serveriga ulanib bo'lmadi. Internetni tekshiring va qayta urinib ko'ring."
-                FirebaseFirestoreException.Code.UNAUTHENTICATED ->
-                    "Google hisobingiz tasdiqlanmagan. Hisobdan chiqib, qayta kiring."
-                else -> e.localizedMessage ?: "Admin paneliga kirishda xatolik."
-            }
-            Result.failure(IllegalStateException(msg, e))
+            Result.failure(
+                IllegalStateException(
+                    e.localizedMessage ?: "Markazni Neon bazasida yaratishda xatolik yuz berdi.",
+                    e
+                )
+            )
         }
     }
 
