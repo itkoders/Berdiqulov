@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "6936004603-kslkm13p8bombqsa8e12d5p9piut32nn.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.talimnazorati.qxkmtv",
+            "certificate_hash": "1b0bcbb7901bfdba260ca98a8a99bbcf1082ccce"
+          }
+        },
+        {
           "client_id": "6936004603-ffijnc3klle0i02ki01edq5b9l2gahef.apps.googleusercontent.com",
           "client_type": 3
         }
@@ -27,7 +35,7 @@
         "appinvite_service": {
           "other_platform_oauth_client": [
             {
-              "client_id": "6936004603-ffijnc3klle0i02ki01edq5b9l2gahef.apps.googleusercontent.com",
+              "client_id": "6936004603-ffijnc3klle0i02edq5b9l2gahef.apps.googleusercontent.com",
               "client_type": 3
             }
           ]
