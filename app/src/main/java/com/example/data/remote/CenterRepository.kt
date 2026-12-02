@@ -37,6 +37,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.PersistentCacheSettings
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +48,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -95,6 +97,33 @@ class CenterRepository(
     private fun requireUserId(): String {
         return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Amalni bajarish uchun Google orqali tizimga kiring.")
+    }
+
+    /**
+     * Portal credentials are verified against the live Firestore document.
+     * Reconnect and retry transient UNAVAILABLE/client-offline failures instead
+     * of immediately showing the raw SDK error to the user.
+     */
+    private suspend fun getOnlineDocument(path: String): DocumentSnapshot {
+        var lastError: Exception? = null
+        repeat(3) { attempt ->
+            try {
+                db.enableNetwork().await()
+                if (attempt > 0) delay(400L * attempt)
+                return db.document(path).get(Source.SERVER).await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                val firestoreError = generateSequence<Throwable>(e) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                val isOffline = firestoreError?.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                    e.message.orEmpty().contains("client is offline", ignoreCase = true)
+                if (!isOffline || attempt == 2) throw e
+            }
+        }
+        throw lastError ?: IllegalStateException("Firestore serveriga ulanib bo'lmadi.")
     }
 
     private fun centerDoc(centerId: String) = db.collection("centers").document(centerId)
@@ -891,11 +920,10 @@ class CenterRepository(
         return try {
             // The Firestore client can remain manually offline after lifecycle/network changes.
             // Explicitly request a network re-enable before the first server read/write.
-            db.enableNetwork().await()
             val uid = requireUserId()
             val email = auth.currentUser?.email.orEmpty().take(200)
             val inviteRef = db.collection("teacherInvites").document(inviteKey)
-            val inviteSnap = inviteRef.get().await()
+            val inviteSnap = getOnlineDocument(path)
             if (!inviteSnap.exists()) {
                 return Result.failure(IllegalArgumentException("Login yoki kirish kodi noto'g'ri. Markaz administratoridan tekshiring."))
             }
@@ -1586,9 +1614,8 @@ class CenterRepository(
         return try {
             // Re-enable Firestore networking after lifecycle changes or a prior offline state.
             // Parent portal sign-in must not rely on the teacher flow having enabled the network.
-            db.enableNetwork().await()
             requireUserId()
-            val snap = db.collection("parentPortals").document(portalKey).get().await()
+            val snap = getOnlineDocument(path)
             if (!snap.exists()) {
                 return Result.failure(IllegalArgumentException("Login yoki kirish kodi noto'g'ri. O'qituvchingizdan tekshiring."))
             }
@@ -1602,10 +1629,16 @@ class CenterRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.GET, path)
-            val msg = if (e is FirebaseFirestoreException && e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                "Login yoki kirish kodi noto'g'ri yoxud kabinet o'chirilgan."
-            } else {
-                e.localizedMessage ?: "Kabinetga kirishda xatolik yuz berdi."
+            val firestoreError = generateSequence<Throwable>(e) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            val msg = when {
+                firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    "Login yoki kirish kodi noto'g'ri yoxud kabinet o'chirilgan."
+                firestoreError?.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                    e.message.orEmpty().contains("client is offline", ignoreCase = true) ->
+                    "Firestore serveriga ulanib bo'lmadi. Internetni tekshirib, bir necha soniyadan keyin qayta urinib ko'ring."
+                else -> e.localizedMessage ?: "Kabinetga kirishda xatolik yuz berdi."
             }
             Result.failure(IllegalStateException(msg, e))
         }
