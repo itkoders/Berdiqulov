@@ -2,6 +2,18 @@ package com.example
 
 import android.Manifest
 import android.app.AlertDialog
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.net.Uri
+import android.os.Environment
+import android.provider.Settings
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -146,6 +158,121 @@ enum class BottomTab(
 }
 
 class MainActivity : ComponentActivity() {
+    private var pendingUpdateDownloadId: Long? = null
+    private var lastPromptedUpdateCode: Long = 0L
+
+    private val updateDownloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+            val completedId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            if (completedId == pendingUpdateDownloadId) installDownloadedUpdate(completedId)
+        }
+    }
+
+    private fun installedVersionCode(): Long {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        return if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+    }
+
+    private suspend fun fetchLatestAppRelease(): Pair<Long, String>? = withContext(Dispatchers.IO) {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = (URL("https://api.github.com/repos/itkoders/Berdiqulov/releases/latest").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 10000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "Talim-Nazorati-Android")
+            }
+            if (connection.responseCode !in 200..299) return@withContext null
+            val body = connection.inputStream.bufferedReader().use { it.readText() }
+            val release = JSONObject(body)
+            val tag = release.optString("tag_name")
+            val code = tag.substringAfterLast('.').toLongOrNull() ?: return@withContext null
+            val assets = release.optJSONArray("assets") ?: return@withContext null
+            for (index in 0 until assets.length()) {
+                val asset = assets.optJSONObject(index) ?: continue
+                if (asset.optString("name") == "talim-nazorati.apk") {
+                    val downloadUrl = asset.optString("browser_download_url")
+                    if (downloadUrl.startsWith("https://")) return@withContext code to downloadUrl
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun checkForAppUpdate() {
+        lifecycleScope.launch {
+            val release = fetchLatestAppRelease() ?: return@launch
+            val (newCode, downloadUrl) = release
+            if (newCode <= installedVersionCode() || newCode <= lastPromptedUpdateCode) return@launch
+            lastPromptedUpdateCode = newCode
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Yangi versiya mavjud")
+                .setMessage("TA'LIM NAZORATI ilovasining yangi versiyasi chiqdi. Yangilashni yuklab olasizmi? Ma'lumotlaringiz va kabinetingiz saqlanadi.")
+                .setNegativeButton("Keyinroq", null)
+                .setPositiveButton("Yangilash") { _, _ -> downloadAppUpdate(downloadUrl) }
+                .show()
+        }
+    }
+
+    private fun downloadAppUpdate(downloadUrl: String) {
+        try {
+            val request = DownloadManager.Request(Uri.parse(downloadUrl))
+                .setTitle("TA'LIM NAZORATI yangilanmoqda")
+                .setDescription("Yangi versiya yuklab olinmoqda")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, "talim-nazorati-update.apk")
+                .setMimeType("application/vnd.android.package-archive")
+            val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            pendingUpdateDownloadId = manager.enqueue(request)
+        } catch (error: Exception) {
+            AlertDialog.Builder(this)
+                .setTitle("Yuklab olish amalga oshmadi")
+                .setMessage(error.localizedMessage ?: "Internet aloqasini tekshiring.")
+                .setPositiveButton("OK", null)
+                .show()
+        }
+    }
+
+    private fun installDownloadedUpdate(downloadId: Long) {
+        val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val query = DownloadManager.Query().setFilterById(downloadId)
+        manager.query(query).use { cursor ->
+            if (!cursor.moveToFirst()) return
+            val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+            if (status != DownloadManager.STATUS_SUCCESSFUL) {
+                AlertDialog.Builder(this)
+                    .setTitle("Yangilash yuklanmadi")
+                    .setMessage("Yuklab olishda xatolik yuz berdi. Internetni tekshirib, keyin qayta urinib ko'ring.")
+                    .setPositiveButton("OK", null)
+                    .show()
+                return
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setTitle("O'rnatishga ruxsat kerak")
+                .setMessage("Ilovani yangilash uchun ushbu manbadan APK o'rnatishga ruxsat bering. Keyin ilovaga qayting.")
+                .setPositiveButton("Sozlamalar") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("Keyinroq", null)
+                .show()
+            return
+        }
+        val apkUri = manager.getUriForDownloadedFile(downloadId) ?: return
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(installIntent)
+    }
+
     private val pendingOpenTab = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -164,6 +291,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         AppNotificationHelper.ensureChannels(this)
         pendingOpenTab.value = intent?.getStringExtra(AppNotificationHelper.EXTRA_OPEN_TAB)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(updateDownloadReceiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), Context.RECEIVER_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(updateDownloadReceiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE))
+        }
         setContent {
             val context = LocalContext.current
             val prefs = remember(context) { PreferencesStore(context.applicationContext) }
@@ -176,6 +309,24 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        checkForAppUpdate()
+        pendingUpdateDownloadId?.let { id ->
+            val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
+                if (cursor.moveToFirst() && cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL) {
+                    installDownloadedUpdate(id)
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(updateDownloadReceiver) } catch (_: IllegalArgumentException) { }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
