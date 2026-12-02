@@ -1700,327 +1700,85 @@ class CenterRepository(
     }
 
     suspend fun recordAttendance(
-        center: TutoringCenter,
-        student: StudentRecord,
-        date: String,
-        status: AttendanceStatus,
-        note: String,
-        existingRecord: AttendanceRecord?
-    ): Result<Unit> {
-        val docId = existingRecord?.id?.takeIf { it.isNotBlank() }
-            ?: "${student.id}_${date.replace("-", "")}"
-        val path = "centers/${center.id}/attendance/$docId"
-        return try {
-            val uid = requireUserId()
-            val ref = centerDoc(center.id).collection("attendance").document(docId)
-            val monthKey = date.take(7)
-            if (existingRecord == null) {
-                val payload = mapOf(
-                    "ownerUid" to center.ownerUid,
-                    "teacherUid" to uid,
-                    "memberUids" to mergedMembers(center, uid),
-                    "studentId" to student.id,
-                    "groupId" to student.groupId,
-                    "date" to date,
-                    "monthKey" to monthKey,
-                    "status" to status.name,
-                    "note" to note.trim().take(300),
-                    "version" to 1L,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != "" || it == note }
-                ref.set(payload).await()
-            } else {
-                ref.update(
-                    mapOf(
-                        "status" to status.name,
-                        "note" to note.trim().take(300),
-                        "version" to existingRecord.version + 1L,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
-        }
-    }
+        center: TutoringCenter, student: StudentRecord, date: String, status: AttendanceStatus,
+        note: String, existingRecord: AttendanceRecord?
+    ): Result<Unit> = try {
+        api.markAttendance(student.id, student.groupId, when(status) {
+            AttendanceStatus.KELDI -> "present"
+            AttendanceStatus.KELMADI -> "absent"
+            AttendanceStatus.KECHIKDI -> "late"
+            else -> "excused"
+        }, note)
+        Result.success(Unit)
+    } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
 
     suspend fun saveHomework(
-        center: TutoringCenter,
-        student: StudentRecord,
-        assignedDate: String,
-        title: String,
-        content: String,
-        status: HomeworkStatus,
-        readinessScore: Int,
-        comment: String
-    ): Result<Unit> {
-        val id = UUID.randomUUID().toString().replace("-", "").take(20)
-        val path = "centers/${center.id}/homework/$id"
-        return try {
-            val uid = requireUserId()
-            val payload = mapOf(
-                "ownerUid" to center.ownerUid,
-                "teacherUid" to uid,
-                "memberUids" to mergedMembers(center, uid),
-                "studentId" to student.id,
-                "groupId" to student.groupId,
-                "assignedDate" to assignedDate,
-                "title" to title.trim().take(150),
-                "content" to content.trim().take(1000),
-                "completionStatus" to status.name,
-                "readinessScore" to readinessScore.coerceIn(0, 100).toLong(),
-                "teacherComment" to comment.trim().take(500),
-                "version" to 1L,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            centerDoc(center.id).collection("homework").document(id).set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
-        }
-    }
+        center: TutoringCenter, student: StudentRecord, assignedDate: String, title: String,
+        content: String, status: HomeworkStatus, readinessScore: Int, comment: String
+    ): Result<Unit> = try {
+        api.createHomework(student.id, student.groupId, title.trim(), content.trim(), assignedDate,
+            status.name.lowercase(), readinessScore.coerceIn(0,100), comment.trim())
+        Result.success(Unit)
+    } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
 
     suspend fun saveTest(
-        center: TutoringCenter,
-        title: String,
-        subject: String,
-        groupId: String,
-        durationMinutes: Int,
-        questions: List<TestQuestion>
-    ): Result<Unit> {
-        val id = UUID.randomUUID().toString().replace("-", "").take(20)
-        val path = "centers/${center.id}/tests/$id"
-        return try {
-            val uid = requireUserId()
-            val qMaps = questions.mapIndexed { idx, q ->
-                mapOf(
-                    "index" to (idx + 1).toLong(),
-                    "text" to q.text.trim(),
-                    "optionA" to q.optionA.trim(),
-                    "optionB" to q.optionB.trim(),
-                    "optionC" to q.optionC.trim(),
-                    "optionD" to q.optionD.trim(),
-                    "correctOption" to q.correctOption.trim().uppercase(),
-                    "anchorId" to q.anchorId.trim()
-                )
-            }
-            val anchorCalibrated = questions.any { it.anchorId.isNotBlank() }
-            val payload = mapOf(
-                "ownerUid" to center.ownerUid,
-                "teacherUid" to uid,
-                "memberUids" to mergedMembers(center, uid),
-                "title" to title.trim().take(160),
-                "subject" to subject.trim().take(100),
-                "groupId" to groupId,
-                "durationMinutes" to durationMinutes.coerceIn(1, 360).toLong(),
-                "questionCount" to qMaps.size.toLong(),
-                "questions" to qMaps,
-                "anchorCalibrated" to anchorCalibrated,
-                "version" to 1L,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            centerDoc(center.id).collection("tests").document(id).set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+        center: TutoringCenter, title: String, subject: String, groupId: String,
+        durationMinutes: Int, questions: List<TestQuestion>
+    ): Result<Unit> = try {
+        val q = JSONArray()
+        questions.forEachIndexed { idx, item ->
+            q.put(JSONObject().put("index",idx+1).put("text",item.text.trim())
+                .put("optionA",item.optionA.trim()).put("optionB",item.optionB.trim())
+                .put("optionC",item.optionC.trim()).put("optionD",item.optionD.trim())
+                .put("correctOption",item.correctOption.trim().uppercase()).put("anchorId",item.anchorId.trim()))
         }
-    }
+        api.createTest(title.trim(),subject.trim(),groupId,durationMinutes.coerceIn(1,360),q)
+        Result.success(Unit)
+    } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
 
     suspend fun submitTestAttempt(
-        center: TutoringCenter,
-        attemptKey: String,
-        test: AssessmentTest,
-        student: StudentRecord,
-        mode: TestMode,
-        answers: List<String>,
-        uncertainQuestions: List<Int>,
-        raschTheta: Double,
-        raschSe: Double
-    ): Result<TestAttempt> {
-        val safeKey = attemptKey.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank {
-            UUID.randomUUID().toString().replace("-", "").take(24)
+        center: TutoringCenter, attemptKey: String, test: AssessmentTest, student: StudentRecord,
+        mode: TestMode, answers: List<String>, uncertainQuestions: List<Int>,
+        raschTheta: Double, raschSe: Double
+    ): Result<TestAttempt> = try {
+        val sorted = test.questions.sortedBy { it.index }
+        var correct = 0
+        val wrong = JSONArray()
+        sorted.forEachIndexed { index, q ->
+            if (answers.getOrNull(index)?.trim()?.uppercase() == q.correctOption.trim().uppercase()) correct++
+            else wrong.put(q.index)
         }
-        val path = "centers/${center.id}/testAttempts/$safeKey"
-        return try {
-            val uid = requireUserId()
-            val ref = centerDoc(center.id).collection("testAttempts").document(safeKey)
-
-            // Prevent duplicate submission for the same attemptKey
-            val existingSnap = try { ref.get().await() } catch (_: Exception) { null }
-            if (existingSnap != null && existingSnap.exists()) {
-                val existingAttempt = existingSnap.toObject(TestAttempt::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                if (existingAttempt != null) {
-                    return Result.success(existingAttempt)
-                }
-            }
-
-            val sortedQuestions = test.questions.sortedBy { it.index }
-            var correctCount = 0
-            val wrongIndices = mutableListOf<Long>()
-            sortedQuestions.forEachIndexed { idx, q ->
-                val given = answers.getOrNull(idx)?.trim()?.uppercase() ?: ""
-                if (given == q.correctOption.trim().uppercase()) {
-                    correctCount++
-                } else {
-                    wrongIndices += q.index
-                }
-            }
-            val total = sortedQuestions.size.coerceAtLeast(1)
-            val wrongCount = total - correctCount
-            val pct = (correctCount.toDouble() / total.toDouble()) * 100.0
-            val nowEpoch = System.currentTimeMillis() / 1000L
-
-            val payload = mapOf(
-                "ownerUid" to center.ownerUid,
-                "teacherUid" to uid,
-                "memberUids" to mergedMembers(center, uid),
-                "attemptKey" to safeKey,
-                "testId" to test.id,
-                "testTitle" to test.title,
-                "studentId" to student.id,
-                "groupId" to student.groupId,
-                "mode" to mode.name,
-                "answers" to answers,
-                "correctCount" to correctCount.toLong(),
-                "wrongCount" to wrongCount.toLong(),
-                "percentage" to pct,
-                "wrongQuestions" to wrongIndices,
-                "uncertainQuestions" to uncertainQuestions.map { it.toLong() },
-                "raschTheta" to raschTheta,
-                "raschSe" to raschSe,
-                "submittedAtEpoch" to nowEpoch,
-                "version" to 1L,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            ref.set(payload).await()
-
-            val attempt = TestAttempt(
-                id = safeKey,
-                ownerUid = center.ownerUid,
-                teacherUid = uid,
-                memberUids = center.memberUids,
-                attemptKey = safeKey,
-                testId = test.id,
-                testTitle = test.title,
-                studentId = student.id,
-                groupId = student.groupId,
-                mode = mode.name,
-                answers = answers,
-                correctCount = correctCount.toLong(),
-                wrongCount = wrongCount.toLong(),
-                percentage = pct,
-                wrongQuestions = wrongIndices,
-                uncertainQuestions = uncertainQuestions.map { it.toLong() },
-                raschTheta = raschTheta,
-                raschSe = raschSe,
-                submittedAtEpoch = nowEpoch
-            )
-            Result.success(attempt)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
-        }
-    }
+        val total = sorted.size.coerceAtLeast(1)
+        val wrongCount = total-correct
+        val pct = correct.toDouble()/total*100.0
+        val safeKey = attemptKey.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { UUID.randomUUID().toString() }
+        val ans = JSONArray(); answers.forEach { ans.put(it) }
+        val uncertain = JSONArray(); uncertainQuestions.forEach { uncertain.put(it) }
+        val json = api.createTestAttempt(safeKey,test.id,student.id,student.groupId,mode.name,ans,
+            correct,wrongCount,pct,wrong,uncertain,raschTheta,raschSe)
+        Result.success(TestAttempt(id=json.optString("id"),attemptKey=safeKey,testId=test.id,testTitle=test.title,
+            studentId=student.id,groupId=student.groupId,mode=mode.name,answers=answers,
+            correctCount=correct.toLong(),wrongCount=wrongCount.toLong(),percentage=pct,
+            wrongQuestions=(0 until wrong.length()).map { wrong.optLong(it) },
+            uncertainQuestions=uncertainQuestions.map { it.toLong() },raschTheta=raschTheta,raschSe=raschSe,
+            submittedAtEpoch=System.currentTimeMillis()/1000L))
+    } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
 
     suspend fun recordPayment(
-        center: TutoringCenter,
-        student: StudentRecord,
-        monthKey: String,
-        paidAmount: Double,
-        alreadyPaidThisMonth: Double,
-        paymentDate: String,
-        paymentType: PaymentType,
-        note: String
-    ): Result<Unit> {
-        val id = UUID.randomUUID().toString().replace("-", "").take(20)
-        val path = "centers/${center.id}/payments/$id"
-        return try {
-            val uid = requireUserId()
-            val discountAmount = student.monthlyFee * (student.discountPercent.coerceIn(0.0, 100.0) / 100.0)
-            val netFee = (student.monthlyFee - discountAmount).coerceAtLeast(0.0)
-            val newDebt = (netFee - (alreadyPaidThisMonth + paidAmount)).coerceAtLeast(0.0)
-            val payload = mapOf(
-                "ownerUid" to center.ownerUid,
-                "teacherUid" to uid,
-                "memberUids" to mergedMembers(center, uid),
-                "studentId" to student.id,
-                "studentName" to student.fullName,
-                "monthKey" to monthKey,
-                "monthlyFee" to student.monthlyFee,
-                "discountAmount" to discountAmount,
-                "paidAmount" to paidAmount.coerceAtLeast(0.0),
-                "debtAmount" to newDebt,
-                "paymentDate" to paymentDate,
-                "paymentType" to paymentType.name,
-                "note" to note.trim().take(300),
-                "version" to 1L,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            centerDoc(center.id).collection("payments").document(id).set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
-        }
-    }
+        center: TutoringCenter, student: StudentRecord, monthKey: String, paidAmount: Double,
+        alreadyPaidThisMonth: Double, paymentDate: String, paymentType: PaymentType, note: String
+    ): Result<Unit> = try {
+        api.createPayment(student.id,paidAmount,paymentDate,monthKey+"-01",paymentType.name.lowercase(),"paid",note)
+        Result.success(Unit)
+    } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
 
     suspend fun createNotification(
-        center: TutoringCenter,
-        studentId: String,
-        studentName: String,
-        type: NotificationType,
-        title: String,
-        message: String,
-        sentTelegram: Boolean
-    ): Result<Unit> {
-        val id = UUID.randomUUID().toString().replace("-", "").take(20)
-        val path = "centers/${center.id}/notifications/$id"
-        return try {
-            val uid = requireUserId()
-            val payload = mapOf(
-                "ownerUid" to center.ownerUid,
-                "teacherUid" to uid,
-                "memberUids" to mergedMembers(center, uid),
-                "studentId" to studentId,
-                "studentName" to studentName.take(120),
-                "type" to type.name,
-                "title" to title.trim().take(160),
-                "message" to message.trim().take(800),
-                "read" to false,
-                "sentTelegram" to sentTelegram,
-                "createdAtEpoch" to (System.currentTimeMillis() / 1000L),
-                "version" to 1L,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            centerDoc(center.id).collection("notifications").document(id).set(payload).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
-        }
-    }
+        center: TutoringCenter, studentId: String, studentName: String, type: NotificationType,
+        title: String, message: String, sentTelegram: Boolean
+    ): Result<Unit> = try {
+        api.createNotification(studentId,type.name,title.trim(),message.trim(),sentTelegram)
+        Result.success(Unit)
+    } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
 
     suspend fun markNotificationRead(center: TutoringCenter, notification: NotificationRecord): Result<Unit> {
         val path = "centers/${center.id}/notifications/${notification.id}"
