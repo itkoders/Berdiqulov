@@ -28,7 +28,26 @@ bearer = HTTPBearer(auto_error=False)
 async def lifespan(app: FastAPI):
     global pool
     if DATABASE_URL:
-        pool = ConnectionPool(conninfo=DATABASE_URL, min_size=1, max_size=5, kwargs={"row_factory": dict_row}, open=True)
+        # Neon can close idle SSL sessions. Validate pooled connections before reuse
+        # and recycle them regularly so stale sockets never reach API handlers.
+        pool = ConnectionPool(
+            conninfo=DATABASE_URL,
+            min_size=1,
+            max_size=5,
+            timeout=15,
+            max_lifetime=1800,
+            max_idle=300,
+            reconnect_timeout=30,
+            check=ConnectionPool.check_connection,
+            kwargs={
+                "row_factory": dict_row,
+                "keepalives": 1,
+                "keepalives_idle": 30,
+                "keepalives_interval": 10,
+                "keepalives_count": 3,
+            },
+            open=True,
+        )
     yield
     if pool:
         pool.close()
