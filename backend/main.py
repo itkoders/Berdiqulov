@@ -113,30 +113,43 @@ def require_roles(*roles):
         return {"claims": claims, "profile": profile}
     return dependency
 
+def require_center(profile):
+    center_id = profile.get("center_id")
+    if not center_id:
+        raise HTTPException(status_code=403, detail="Foydalanuvchi markazga biriktirilmagan")
+    return center_id
+
 def teacher_for(profile, conn):
-    teacher = conn.execute("SELECT id FROM teachers WHERE user_id=%s", (profile["id"],)).fetchone()
+    center_id = require_center(profile)
+    teacher = conn.execute(
+        "SELECT id FROM teachers WHERE user_id=%s AND center_id=%s",
+        (profile["id"], center_id),
+    ).fetchone()
     if not teacher:
-        raise HTTPException(status_code=403, detail="Teacher profile is not configured")
+        raise HTTPException(status_code=403, detail="Teacher profile is not configured in this center")
     return teacher["id"]
 
 def can_access_student(conn, profile, student_id: UUID):
+    center_id = require_center(profile)
     if profile["role"] == "admin":
-        return
-    if profile["role"] == "student":
-        row = conn.execute("SELECT id FROM students WHERE id=%s AND user_id=%s", (student_id, profile["id"])).fetchone()
+        row = conn.execute("SELECT id FROM students WHERE id=%s AND center_id=%s", (student_id, center_id)).fetchone()
+    elif profile["role"] == "student":
+        row = conn.execute("SELECT id FROM students WHERE id=%s AND user_id=%s AND center_id=%s", (student_id, profile["id"], center_id)).fetchone()
     elif profile["role"] == "parent":
         row = conn.execute(
-            "SELECT s.id FROM students s JOIN parent_student_links p ON p.student_id=s.id WHERE s.id=%s AND p.parent_user_id=%s",
-            (student_id, profile["id"]),
+            """SELECT s.id FROM students s
+               JOIN parent_student_links p ON p.student_id=s.id AND p.center_id=s.center_id
+               WHERE s.id=%s AND p.parent_user_id=%s AND s.center_id=%s""",
+            (student_id, profile["id"], center_id),
         ).fetchone()
     elif profile["role"] == "teacher":
         row = conn.execute(
             """SELECT s.id FROM students s
-               JOIN enrollments e ON e.student_id=s.id AND e.status='active'
-               JOIN study_groups g ON g.id=e.group_id
-               JOIN teachers t ON t.id=g.teacher_id
-               WHERE s.id=%s AND t.user_id=%s""",
-            (student_id, profile["id"]),
+               JOIN enrollments e ON e.student_id=s.id AND e.status='active' AND e.center_id=s.center_id
+               JOIN study_groups g ON g.id=e.group_id AND g.center_id=s.center_id
+               JOIN teachers t ON t.id=g.teacher_id AND t.center_id=s.center_id
+               WHERE s.id=%s AND t.user_id=%s AND s.center_id=%s""",
+            (student_id, profile["id"], center_id),
         ).fetchone()
     else:
         row = None
@@ -144,12 +157,15 @@ def can_access_student(conn, profile, student_id: UUID):
         raise HTTPException(status_code=403, detail="You cannot access this student's records")
 
 def teacher_group_check(conn, profile, group_id: UUID, student_id: UUID):
+    center_id = require_center(profile)
     teacher_id = teacher_for(profile, conn)
     row = conn.execute(
         """SELECT 1 FROM study_groups g
-           JOIN enrollments e ON e.group_id=g.id AND e.status='active'
-           WHERE g.id=%s AND g.teacher_id=%s AND e.student_id=%s AND g.is_active=TRUE""",
-        (group_id, teacher_id, student_id),
+           JOIN enrollments e ON e.group_id=g.id AND e.status='active' AND e.center_id=g.center_id
+           JOIN students s ON s.id=e.student_id AND s.center_id=g.center_id
+           WHERE g.id=%s AND g.teacher_id=%s AND e.student_id=%s
+             AND g.center_id=%s AND s.center_id=%s AND g.is_active=TRUE""",
+        (group_id, teacher_id, student_id, center_id, center_id),
     ).fetchone()
     if not row:
         raise HTTPException(status_code=403, detail="Student is not enrolled in your active group")
