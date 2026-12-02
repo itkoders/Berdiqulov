@@ -831,6 +831,9 @@ class CenterRepository(
         val inviteKey = PortalCredentialsGenerator.computePortalKey(cleanLogin, cleanCode)
         val path = "teacherInvites/$inviteKey"
         return try {
+            // The Firestore client can remain manually offline after lifecycle/network changes.
+            // Explicitly request a network re-enable before the first server read/write.
+            db.enableNetwork().await()
             val uid = requireUserId()
             val email = auth.currentUser?.email.orEmpty().take(200)
             val inviteRef = db.collection("teacherInvites").document(inviteKey)
@@ -1065,10 +1068,18 @@ class CenterRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
-            val msg = if (e is FirebaseFirestoreException && e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                "Admin kirish kodi noto'g'ri yoki ruxsat etilmagan."
-            } else {
-                e.localizedMessage ?: "Admin paneliga kirishda xatolik."
+            val firestoreCode = generateSequence<Throwable>(e) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()?.code
+            val msg = when (firestoreCode) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    "Admin kirish kodi noto'g'ri yoki Firebase ruxsati berilmagan. Firestore Rules sozlamasini tekshiring."
+                FirebaseFirestoreException.Code.UNAVAILABLE,
+                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                    "Firebase Firestore serveriga ulanib bo'lmadi. Internetni tekshiring va qayta urinib ko'ring."
+                FirebaseFirestoreException.Code.UNAUTHENTICATED ->
+                    "Google hisobingiz tasdiqlanmagan. Hisobdan chiqib, qayta kiring."
+                else -> e.localizedMessage ?: "Admin paneliga kirishda xatolik."
             }
             Result.failure(IllegalStateException(msg, e))
         }
