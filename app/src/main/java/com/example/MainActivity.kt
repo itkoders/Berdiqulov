@@ -229,24 +229,9 @@ fun AppContent(
             onVerifyAdminCode = { code, newCenterName ->
                 val result = repository.verifyOrCreateAdminAccess(code, newCenterName)
                 if (result.isSuccess) {
-                    // The verified Firestore admin session is sufficient to open the
-                    // existing admin cabinet. Neon is a secondary profile sync and must
-                    // never block sign-in when the API is unavailable or suspended.
+                    // Neon creates/validates the Admin profile and center before this session is saved.
                     val (centerId, adminKey) = result.getOrThrow()
                     prefs.saveAdminSession(centerId, adminKey)
-
-                    try {
-                        val firebaseUser = auth.currentUser
-                        if (firebaseUser != null) {
-                            val displayName = firebaseUser.displayName
-                                ?.takeIf { it.isNotBlank() }
-                                ?: firebaseUser.email?.substringBefore("@")
-                                ?: "Administrator"
-                            TalimNazoratiApi(auth).saveMyProfile(displayName)
-                        }
-                    } catch (_: Exception) {
-                        // Retry profile synchronization on a later authenticated session.
-                    }
                     Result.success(Unit)
                 } else {
                     Result.failure(result.exceptionOrNull() ?: IllegalStateException("Kirish amalga oshmadi"))
