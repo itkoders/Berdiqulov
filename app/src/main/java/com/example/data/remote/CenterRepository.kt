@@ -191,22 +191,57 @@ class CenterRepository(
                     }
                 }.orEmpty()
                 val centerId = neonCenter.optString("id")
+                val centerOwnerUid = neonCenter.optString("owner_uid", uid).ifBlank { uid }
+                val neonRole = neonCenter.optString("role", "admin").uppercase()
+                val authorizedAdminUids = (adminUids + if (neonRole == "ADMIN") listOf(uid) else emptyList())
+                    .filter { it.isNotBlank() && !it.startsWith("pending_") && !it.startsWith("teacher_") }
+                    .distinct()
+                    .take(20)
+                val centerMembers = (authorizedAdminUids + centerOwnerUid)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .take(50)
+                // The Admin center is created in Neon. Mirror its authorization metadata
+                // into Firestore so legacy subcollection writes can be authorized safely.
+                // Do not overwrite an existing center document or its data.
+                val mirrorRef = centerDoc(centerId)
+                val mirrorSnapshot = mirrorRef.get().await()
+                if (!mirrorSnapshot.exists()) {
+                    val testWeight = neonCenter.optInt("test_weight", 50).coerceIn(0, 100)
+                    val attendanceWeight = neonCenter.optInt("attendance_weight", 25).coerceIn(0, 100)
+                    val homeworkWeight = (100 - testWeight - attendanceWeight).coerceIn(0, 100)
+                    mirrorRef.set(
+                        mapOf(
+                            "ownerUid" to centerOwnerUid,
+                            "name" to neonCenter.optString("name", "Ta'lim Nazorati Markazi").ifBlank { "Ta'lim Nazorati Markazi" },
+                            "memberUids" to centerMembers,
+                            "adminUids" to authorizedAdminUids,
+                            "testWeight" to testWeight.toLong(),
+                            "attendanceWeight" to attendanceWeight.toLong(),
+                            "homeworkWeight" to homeworkWeight.toLong(),
+                            "parentPortalEnabled" to neonCenter.optBoolean("parent_portal_enabled", true),
+                            "version" to 1L,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
                 val neonProfile = UserProfile(
                     id = neonCenter.optString("user_id"),
                     userId = neonCenter.optString("firebase_uid", uid),
                     email = neonCenter.optString("email", email),
                     displayName = neonCenter.optString("full_name", displayName),
-                    role = neonCenter.optString("role", "admin").uppercase(),
+                    role = neonRole,
                     centerId = centerId,
                     subject = "Umumiy",
                     active = neonCenter.optBoolean("is_active", true)
                 )
                 val neonTutoringCenter = TutoringCenter(
                     id = centerId,
-                    ownerUid = neonCenter.optString("owner_uid", uid),
+                    ownerUid = centerOwnerUid,
                     name = neonCenter.optString("name", "Ta'lim Nazorati Markazi"),
-                    memberUids = adminUids,
-                    adminUids = adminUids,
+                    memberUids = centerMembers,
+                    adminUids = authorizedAdminUids,
                     adminCodeHash = neonCenter.optString("admin_code_hash"),
                     lastAdminKey = neonCenter.optString("admin_code_hash"),
                     testWeight = neonCenter.optLong("test_weight", 50L),
