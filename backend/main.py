@@ -306,12 +306,12 @@ def get_me(session=Depends(current_user), database=Depends(db_pool)):
     with database.connection() as conn:
         if session.get("auth_type") == "local":
             row = conn.execute(
-                "SELECT id, firebase_uid, full_name, phone, email, role, is_active, created_at FROM app_users WHERE id=%s",
+                "SELECT id, firebase_uid, full_name, phone, email, role, is_active, center_id, created_at FROM app_users WHERE id=%s",
                 (session["sub"],),
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT id, firebase_uid, full_name, phone, email, role, is_active, created_at FROM app_users WHERE firebase_uid=%s",
+                "SELECT id, firebase_uid, full_name, phone, email, role, is_active, center_id, created_at FROM app_users WHERE firebase_uid=%s",
                 (session["sub"],),
             ).fetchone()
     if not row:
@@ -481,7 +481,6 @@ def admin_center_access(payload: AdminCenterAccessInput, claims=Depends(current_
         "owner_uid": owner["firebase_uid"] if owner else firebase_uid,
         "admin_uids": admin_uids,
         "member_uids": admin_uids,
-        "admin_code_hash": code_hash,
         "profile": profile,
     }
 
