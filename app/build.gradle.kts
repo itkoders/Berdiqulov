@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.talimnazorati.qxkmtv"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = providers.gradleProperty("VERSION_CODE").orElse("1").get().toInt()
+    versionName = "1.0.${providers.gradleProperty("VERSION_CODE").orElse("1").get()}"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
