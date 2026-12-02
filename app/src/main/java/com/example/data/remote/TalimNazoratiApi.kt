@@ -90,6 +90,44 @@ class TalimNazoratiApi(
     suspend fun listStudents(): JSONArray =
         JSONArray(request("GET", "/v1/students"))
 
+    suspend fun listTeachers(): JSONArray =
+        JSONArray(request("GET", "/v1/admin/teachers"))
+
+    suspend fun listGroups(): JSONArray =
+        JSONArray(request("GET", "/v1/groups"))
+
+    suspend fun createTeacher(
+        firebaseUid: String,
+        fullName: String,
+        phone: String? = null,
+        email: String? = null,
+        bio: String? = null
+    ): JSONObject {
+        require(firebaseUid.isNotBlank()) { "Ustoz identifikatori kiritilishi kerak." }
+        require(fullName.isNotBlank()) { "Ustozning ism-familiyasi kiritilishi kerak." }
+        val payload = JSONObject()
+            .put("firebase_uid", firebaseUid.trim())
+            .put("full_name", fullName.trim())
+        if (!phone.isNullOrBlank()) payload.put("phone", phone.trim())
+        if (!email.isNullOrBlank()) payload.put("email", email.trim())
+        if (!bio.isNullOrBlank()) payload.put("bio", bio.trim())
+        return JSONObject(request("POST", "/v1/admin/teachers", payload))
+    }
+
+    suspend fun createGroup(
+        name: String,
+        teacherId: String? = null,
+        courseId: String? = null,
+        scheduleText: String? = null
+    ): JSONObject {
+        require(name.isNotBlank()) { "Guruh nomini kiriting." }
+        val payload = JSONObject().put("name", name.trim())
+        if (!teacherId.isNullOrBlank()) payload.put("teacher_id", teacherId)
+        if (!courseId.isNullOrBlank()) payload.put("course_id", courseId)
+        if (!scheduleText.isNullOrBlank()) payload.put("schedule_text", scheduleText.trim())
+        return JSONObject(request("POST", "/v1/admin/groups", payload))
+    }
+
     suspend fun createStudent(
         firebaseUid: String,
         fullName: String,
