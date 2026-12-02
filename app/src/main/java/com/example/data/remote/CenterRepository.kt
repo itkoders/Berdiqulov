@@ -1780,25 +1780,12 @@ class CenterRepository(
         Result.success(Unit)
     } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
 
-    suspend fun markNotificationRead(center: TutoringCenter, notification: NotificationRecord): Result<Unit> {
-        val path = "centers/${center.id}/notifications/${notification.id}"
-        return try {
-            requireUserId()
-            centerDoc(center.id).collection("notifications").document(notification.id).update(
-                mapOf(
-                    "read" to true,
-                    "version" to notification.version + 1L,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+    suspend fun markNotificationRead(center: TutoringCenter, notification: NotificationRecord): Result<Unit> =
+        runCatching {
+            api.markNotificationRead(notification.id)
+            Unit
         }
-    }
+
 
     suspend fun saveLocalBackupSnapshot(
         center: TutoringCenter,
