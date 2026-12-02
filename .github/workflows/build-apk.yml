@@ -16,6 +16,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Set up Python for backend syntax validation
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Validate backend Python syntax
+        run: python -m compileall -q backend
+
       - name: Set up JDK 17
         uses: actions/setup-java@v6
         with:
