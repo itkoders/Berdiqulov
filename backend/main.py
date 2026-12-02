@@ -350,6 +350,44 @@ def create_student(payload: StudentInput, session=Depends(require_roles("admin")
         ).fetchone()
     return student
 
+@app.get("/v1/admin/teachers")
+def list_teachers(session=Depends(require_roles("admin")), database=Depends(db_pool)):
+    with database.connection() as conn:
+        return conn.execute(
+            """SELECT t.id,t.user_id,t.bio,u.full_name,u.phone,u.email,u.is_active
+               FROM teachers t JOIN app_users u ON u.id=t.user_id
+               ORDER BY u.full_name"""
+        ).fetchall()
+
+
+@app.get("/v1/groups")
+def list_groups(session=Depends(current_user), database=Depends(db_pool)):
+    profile=profile_for(session,database)
+    with database.connection() as conn:
+        if profile["role"] == "admin":
+            rows=conn.execute(
+                """SELECT g.id,g.name,g.teacher_id,g.course_id,g.schedule_text,g.is_active,
+                          u.full_name AS teacher_name
+                   FROM study_groups g
+                   LEFT JOIN teachers t ON t.id=g.teacher_id
+                   LEFT JOIN app_users u ON u.id=t.user_id
+                   ORDER BY g.name"""
+            ).fetchall()
+        elif profile["role"] == "teacher":
+            rows=conn.execute(
+                """SELECT g.id,g.name,g.teacher_id,g.course_id,g.schedule_text,g.is_active,
+                          u.full_name AS teacher_name
+                   FROM study_groups g
+                   JOIN teachers t ON t.id=g.teacher_id
+                   JOIN app_users u ON u.id=t.user_id
+                   WHERE t.user_id=%s ORDER BY g.name""",
+                (profile["id"],),
+            ).fetchall()
+        else:
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+    return rows
+
+
 @app.post("/v1/admin/teachers", status_code=201)
 def create_teacher(payload: TeacherInput, session=Depends(require_roles("admin")), database=Depends(db_pool)):
     with database.connection() as conn:
