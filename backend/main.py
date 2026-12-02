@@ -681,44 +681,26 @@ def add_score(payload: ScoreInput, session=Depends(require_roles("admin","teache
 
 @app.get("/v1/scores")
 def list_scores(student_id: Optional[UUID]=Query(default=None), session=Depends(current_user), database=Depends(db_pool)):
-    profile=profile_for(session,database)
+    profile = center_profile(session, database)
+    center_id = profile["center_id"]
     with database.connection() as conn:
-        if profile["role"] in ("student","parent"):
-            if student_id is None:
-                if profile["role"]=="student":
-                    own=conn.execute("SELECT id FROM students WHERE user_id=%s",(profile["id"],)).fetchone()
-                    if not own: return []
-                    student_id=own["id"]
-                else:
-                    linked=conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s ORDER BY created_at",(profile["id"],)).fetchall()
-                    ids=[x["student_id"] for x in linked]
-                    if not ids: return []
-                    return conn.execute(
-                        "SELECT id,student_id,group_id,teacher_id,points,reason,created_at FROM scores WHERE student_id=ANY(%s) ORDER BY created_at DESC LIMIT 500",
-                        (ids,),
-                    ).fetchall()
-            can_access_student(conn,profile,student_id)
-        elif profile["role"]=="teacher":
-            if student_id:
-                can_access_student(conn,profile,student_id)
-                return conn.execute(
-                    """SELECT id,student_id,group_id,teacher_id,points,reason,created_at FROM scores
-                       WHERE student_id=%s AND teacher_id=(SELECT id FROM teachers WHERE user_id=%s)
-                       ORDER BY created_at DESC LIMIT 500""",(student_id,profile["id"])
-                ).fetchall()
-            return conn.execute(
-                """SELECT sc.id,sc.student_id,sc.group_id,sc.teacher_id,sc.points,sc.reason,sc.created_at
-                   FROM scores sc JOIN teachers t ON t.id=sc.teacher_id
-                   WHERE t.user_id=%s ORDER BY sc.created_at DESC LIMIT 500""",(profile["id"],)
-            ).fetchall()
-        if student_id:
-            return conn.execute(
-                "SELECT id,student_id,group_id,teacher_id,points,reason,created_at FROM scores WHERE student_id=%s ORDER BY created_at DESC LIMIT 500",
-                (student_id,),
-            ).fetchall()
-        return conn.execute(
-            "SELECT id,student_id,group_id,teacher_id,points,reason,created_at FROM scores ORDER BY created_at DESC LIMIT 500"
-        ).fetchall()
+        if profile["role"] == "student":
+            own = conn.execute("SELECT id FROM students WHERE user_id=%s AND center_id=%s", (profile["id"],center_id)).fetchone()
+            if not own: return []
+            student_id = student_id or own["id"]
+        elif profile["role"] == "parent":
+            ids = [r["student_id"] for r in conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s AND center_id=%s", (profile["id"],center_id)).fetchall()]
+            if student_id and student_id not in ids: raise HTTPException(status_code=403, detail="Ruxsat yo'q")
+            if not ids: return []
+            return conn.execute("SELECT id,student_id,group_id,teacher_id,points,reason,created_at FROM scores WHERE center_id=%s AND student_id=ANY(%s) ORDER BY created_at DESC LIMIT 500", (center_id,ids)).fetchall()
+        elif profile["role"] == "teacher":
+            teacher_id = teacher_for(profile,conn)
+            if student_id: can_access_student(conn,profile,student_id)
+            return conn.execute("SELECT id,student_id,group_id,teacher_id,points,reason,created_at FROM scores WHERE center_id=%s AND teacher_id=%s AND (%s IS NULL OR student_id=%s) ORDER BY created_at DESC LIMIT 500", (center_id,teacher_id,student_id,student_id)).fetchall()
+        elif profile["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        if student_id: can_access_student(conn,profile,student_id)
+        return conn.execute("SELECT id,student_id,group_id,teacher_id,points,reason,created_at FROM scores WHERE center_id=%s AND (%s IS NULL OR student_id=%s) ORDER BY created_at DESC LIMIT 500", (center_id,student_id,student_id)).fetchall()
 
 @app.post("/v1/attendance", status_code=201)
 def add_attendance(payload: AttendanceInput, session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
@@ -746,44 +728,26 @@ def add_attendance(payload: AttendanceInput, session=Depends(require_roles("admi
 
 @app.get("/v1/attendance")
 def list_attendance(student_id: Optional[UUID]=Query(default=None), session=Depends(current_user), database=Depends(db_pool)):
-    profile=profile_for(session,database)
+    profile = center_profile(session, database)
+    center_id = profile["center_id"]
     with database.connection() as conn:
-        if profile["role"] in ("student","parent"):
-            if student_id is None:
-                if profile["role"]=="student":
-                    own=conn.execute("SELECT id FROM students WHERE user_id=%s",(profile["id"],)).fetchone()
-                    if not own: return []
-                    student_id=own["id"]
-                else:
-                    linked=conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s",(profile["id"],)).fetchall()
-                    ids=[x["student_id"] for x in linked]
-                    if not ids: return []
-                    return conn.execute(
-                        "SELECT id,student_id,group_id,teacher_id,attendance_date,status,note,created_at FROM attendance WHERE student_id=ANY(%s) ORDER BY attendance_date DESC LIMIT 500",
-                        (ids,),
-                    ).fetchall()
-            can_access_student(conn,profile,student_id)
-        elif profile["role"]=="teacher":
-            if student_id:
-                can_access_student(conn,profile,student_id)
-                return conn.execute(
-                    """SELECT id,student_id,group_id,teacher_id,attendance_date,status,note,created_at
-                       FROM attendance WHERE student_id=%s AND teacher_id=(SELECT id FROM teachers WHERE user_id=%s)
-                       ORDER BY attendance_date DESC LIMIT 500""",(student_id,profile["id"])
-                ).fetchall()
-            return conn.execute(
-                """SELECT a.id,a.student_id,a.group_id,a.teacher_id,a.attendance_date,a.status,a.note,a.created_at
-                   FROM attendance a JOIN teachers t ON t.id=a.teacher_id
-                   WHERE t.user_id=%s ORDER BY a.attendance_date DESC LIMIT 500""",(profile["id"],)
-            ).fetchall()
-        if student_id:
-            return conn.execute(
-                "SELECT id,student_id,group_id,teacher_id,attendance_date,status,note,created_at FROM attendance WHERE student_id=%s ORDER BY attendance_date DESC LIMIT 500",
-                (student_id,),
-            ).fetchall()
-        return conn.execute(
-            "SELECT id,student_id,group_id,teacher_id,attendance_date,status,note,created_at FROM attendance ORDER BY attendance_date DESC LIMIT 500"
-        ).fetchall()
+        if profile["role"] == "student":
+            own = conn.execute("SELECT id FROM students WHERE user_id=%s AND center_id=%s", (profile["id"],center_id)).fetchone()
+            if not own: return []
+            student_id = student_id or own["id"]
+        elif profile["role"] == "parent":
+            ids = [r["student_id"] for r in conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s AND center_id=%s", (profile["id"],center_id)).fetchall()]
+            if student_id and student_id not in ids: raise HTTPException(status_code=403, detail="Ruxsat yo'q")
+            if not ids: return []
+            return conn.execute("SELECT id,student_id,group_id,teacher_id,attendance_date,status,note,created_at FROM attendance WHERE center_id=%s AND student_id=ANY(%s) ORDER BY attendance_date DESC LIMIT 500", (center_id,ids)).fetchall()
+        elif profile["role"] == "teacher":
+            teacher_id = teacher_for(profile,conn)
+            if student_id: can_access_student(conn,profile,student_id)
+            return conn.execute("SELECT id,student_id,group_id,teacher_id,attendance_date,status,note,created_at FROM attendance WHERE center_id=%s AND teacher_id=%s AND (%s IS NULL OR student_id=%s) ORDER BY attendance_date DESC LIMIT 500", (center_id,teacher_id,student_id,student_id)).fetchall()
+        elif profile["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        if student_id: can_access_student(conn,profile,student_id)
+        return conn.execute("SELECT id,student_id,group_id,teacher_id,attendance_date,status,note,created_at FROM attendance WHERE center_id=%s AND (%s IS NULL OR student_id=%s) ORDER BY attendance_date DESC LIMIT 500", (center_id,student_id,student_id)).fetchall()
 
 @app.post("/v1/admin/payments", status_code=201)
 def add_payment(payload: PaymentInput, session=Depends(require_roles("admin")), database=Depends(db_pool)):
@@ -802,81 +766,24 @@ def add_payment(payload: PaymentInput, session=Depends(require_roles("admin")), 
 
 @app.get("/v1/payments")
 def list_payments(student_id: Optional[UUID]=Query(default=None), session=Depends(current_user), database=Depends(db_pool)):
-    profile=profile_for(session,database)
+    profile = center_profile(session, database)
+    center_id = profile["center_id"]
     with database.connection() as conn:
-        if profile["role"] in ("student","parent"):
-            if student_id is None:
-                if profile["role"]=="student":
-                    own=conn.execute("SELECT id FROM students WHERE user_id=%s",(profile["id"],)).fetchone()
-                    if not own: return []
-                    student_id=own["id"]
-                else:
-                    linked=conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s",(profile["id"],)).fetchall()
-                    ids=[x["student_id"] for x in linked]
-                    if not ids: return []
-                    return conn.execute(
-                        "SELECT id,student_id,amount,currency,payment_date,period_month,method,status,note,created_at FROM payments WHERE student_id=ANY(%s) ORDER BY payment_date DESC LIMIT 500",
-                        (ids,),
-                    ).fetchall()
-            can_access_student(conn,profile,student_id)
-        elif profile["role"]=="teacher":
-            raise HTTPException(status_code=403,detail="Teachers cannot access payment records")
-        if student_id:
-            return conn.execute(
-                "SELECT id,student_id,amount,currency,payment_date,period_month,method,status,note,created_at FROM payments WHERE student_id=%s ORDER BY payment_date DESC LIMIT 500",
-                (student_id,),
-            ).fetchall()
-        return conn.execute(
-            "SELECT id,student_id,amount,currency,payment_date,period_month,method,status,note,created_at FROM payments ORDER BY payment_date DESC LIMIT 500"
-        ).fetchall()
-
-
-# Neon-backed learning records. All records are scoped to the signed-in user's center.
-class HomeworkInput(BaseModel):
-    student_id: UUID
-    group_id: UUID
-    title: str = Field(min_length=1, max_length=150)
-    content: Optional[str] = Field(default=None, max_length=4000)
-    assigned_date: Optional[str] = None
-    completion_status: str = "pending"
-    readiness_score: int = Field(default=0, ge=0, le=100)
-    teacher_comment: Optional[str] = Field(default=None, max_length=1000)
-
-class TestInput(BaseModel):
-    title: str = Field(min_length=1, max_length=160)
-    subject: Optional[str] = Field(default=None, max_length=100)
-    group_id: UUID
-    duration_minutes: int = Field(default=30, ge=1, le=360)
-    questions: list[dict] = Field(default_factory=list)
-    anchor_calibrated: bool = False
-
-class AttemptInput(BaseModel):
-    attempt_key: str = Field(min_length=1, max_length=160)
-    test_id: UUID
-    student_id: UUID
-    group_id: UUID
-    mode: str = "practice"
-    answers: list = Field(default_factory=list)
-    correct_count: int = Field(default=0, ge=0)
-    wrong_count: int = Field(default=0, ge=0)
-    percentage: float = Field(default=0, ge=0, le=100)
-    wrong_questions: list = Field(default_factory=list)
-    uncertain_questions: list = Field(default_factory=list)
-    rasch_theta: Optional[float] = None
-    rasch_se: Optional[float] = None
-
-class NotificationInput(BaseModel):
-    student_id: UUID
-    type: str = Field(default="info", max_length=60)
-    title: str = Field(min_length=1, max_length=160)
-    message: str = Field(min_length=1, max_length=2000)
-    sent_telegram: bool = False
-
-def center_profile(session, database):
-    profile = profile_for(session, database)
-    if not profile.get("center_id"):
-        raise HTTPException(status_code=403, detail="Foydalanuvchi markazga biriktirilmagan")
-    return profile
+        if profile["role"] == "student":
+            own = conn.execute("SELECT id FROM students WHERE user_id=%s AND center_id=%s", (profile["id"],center_id)).fetchone()
+            if not own: return []
+            student_id = student_id or own["id"]
+        elif profile["role"] == "parent":
+            ids = [r["student_id"] for r in conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s AND center_id=%s", (profile["id"],center_id)).fetchall()]
+            if student_id and student_id not in ids: raise HTTPException(status_code=403, detail="Ruxsat yo'q")
+            if not ids: return []
+            return conn.execute("SELECT id,student_id,amount,currency,payment_date,period_month,method,status,note,created_at FROM payments WHERE center_id=%s AND student_id=ANY(%s) ORDER BY payment_date DESC LIMIT 500", (center_id,ids)).fetchall()
+        elif profile["role"] == "teacher":
+            raise HTTPException(status_code=403, detail="Teachers cannot access payment records")
+        elif profile["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        if student_id: can_access_student(conn,profile,student_id)
+        return conn.execute("SELECT id,student_id,amount,currency,payment_date,period_month,method,status,note,created_at FROM payments WHERE center_id=%s AND (%s IS NULL OR student_id=%s) ORDER BY payment_date DESC LIMIT 500", (center_id,student_id,student_id)).fetchall()
 
 @app.get("/v1/homework")
 def list_homework(student_id: Optional[UUID] = Query(default=None), session=Depends(current_user), database=Depends(db_pool)):
