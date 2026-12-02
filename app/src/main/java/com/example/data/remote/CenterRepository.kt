@@ -427,14 +427,59 @@ class CenterRepository(
         }
     }
 
+    private fun observeNeonList(uid: String, centerId: String, loader: suspend () -> List<JSONObject>): Flow<List<JSONObject>> = flow {
+        if (uid.isBlank() || centerId.isBlank() || auth.currentUser?.uid != uid) {
+            emit(emptyList())
+            return@flow
+        }
+        while (true) {
+            try {
+                emit(loader())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Do not silently switch to Firestore: Neon is the source of truth.
+                emit(emptyList())
+            }
+            delay(15_000L)
+        }
+    }.flowOn(Dispatchers.IO)
+
     fun observeTeachers(centerId: String, uid: String): Flow<List<TeacherRecord>> =
-        observeSubcollection(centerId, "teachers", uid)
+        observeNeonList(uid, centerId) { (0 until api.listTeachers().length()).map { i ->
+            val j = api.listTeachers().optJSONObject(i) ?: JSONObject()
+            TeacherRecord(
+                id = j.optString("id"), ownerUid = centerId,
+                teacherUid = j.optString("firebase_uid"),
+                fullName = j.optString("full_name"),
+                email = j.optString("email"),
+                phone = j.optString("user_phone").ifBlank { j.optString("phone") },
+                subject = j.optString("subject"), active = j.optBoolean("is_active", true),
+                canManageStudents = j.optBoolean("can_manage_students", true),
+                canManageTests = j.optBoolean("can_manage_tests", true),
+                canManagePayments = j.optBoolean("can_manage_payments", false),
+                salaryPercent = j.optDouble("salary_percent", 40.0)
+            ).let { JSONObject().put("_model", it) }
+        } }.map { rows -> rows.mapNotNull { it.opt("_model") as? TeacherRecord } }
 
     fun observeGroups(centerId: String, uid: String): Flow<List<StudyGroup>> =
-        observeSubcollection(centerId, "groups", uid)
+        observeNeonList(uid, centerId) { val arr = api.listGroups(); (0 until arr.length()).mapNotNull { i ->
+            val j = arr.optJSONObject(i) ?: return@mapNotNull null
+            JSONObject().put("_model", StudyGroup(
+                id=j.optString("id"), ownerUid=centerId, name=j.optString("name"),
+                subject=j.optString("subject"), teacherName=j.optString("teacher_name"),
+                scheduleDays=j.optString("schedule_text"), assignedTeacherId=j.optString("teacher_id")
+            ))
+        } }.map { rows -> rows.mapNotNull { it.opt("_model") as? StudyGroup } }
 
     fun observeStudents(centerId: String, uid: String): Flow<List<StudentRecord>> =
-        observeSubcollection(centerId, "students", uid)
+        observeNeonList(uid, centerId) { val arr = api.listStudents(); (0 until arr.length()).mapNotNull { i ->
+            val j = arr.optJSONObject(i) ?: return@mapNotNull null
+            JSONObject().put("_model", StudentRecord(
+                id=j.optString("id"), ownerUid=centerId, fullName=j.optString("full_name"),
+                phone=j.optString("phone"), portalLogin=j.optString("student_code")
+            ))
+        } }.map { rows -> rows.mapNotNull { it.opt("_model") as? StudentRecord } }
 
     fun observeAttendance(centerId: String, uid: String): Flow<List<AttendanceRecord>> =
         observeSubcollection(centerId, "attendance", uid)
