@@ -549,21 +549,31 @@ def list_students(session=Depends(require_roles("admin","teacher")), database=De
 
 @app.post("/v1/admin/students", status_code=201)
 def create_student(payload: StudentInput, session=Depends(require_roles("admin")), database=Depends(db_pool)):
+    profile = session["profile"]
+    center_id = require_center(profile)
     with database.connection() as conn:
-        user=conn.execute(
-            """INSERT INTO app_users(firebase_uid,full_name,phone,email,role)
-               VALUES(%s,%s,%s,%s,'student')
-               ON CONFLICT(firebase_uid) DO UPDATE SET full_name=EXCLUDED.full_name,
-                 phone=EXCLUDED.phone,email=EXCLUDED.email,updated_at=NOW()
+        user = conn.execute(
+            """INSERT INTO app_users(firebase_uid,full_name,phone,email,role,center_id)
+               VALUES(%s,%s,%s,%s,'student',%s)
+               ON CONFLICT(firebase_uid) DO UPDATE SET
+                 full_name=EXCLUDED.full_name, phone=EXCLUDED.phone,
+                 email=EXCLUDED.email, updated_at=NOW()
+               WHERE app_users.center_id=EXCLUDED.center_id
                RETURNING id""",
-            (payload.firebase_uid,payload.full_name.strip(),payload.phone,payload.email),
+            (payload.firebase_uid,payload.full_name.strip(),payload.phone,payload.email,center_id),
         ).fetchone()
-        student=conn.execute(
-            """INSERT INTO students(user_id,student_code) VALUES(%s,%s)
+        if not user:
+            raise HTTPException(status_code=409, detail="Hisob boshqa markazga biriktirilgan")
+        student = conn.execute(
+            """INSERT INTO students(user_id,student_code,center_id)
+               VALUES(%s,%s,%s)
                ON CONFLICT(user_id) DO UPDATE SET student_code=EXCLUDED.student_code
+               WHERE students.center_id=EXCLUDED.center_id
                RETURNING id,student_code,user_id""",
-            (user["id"],payload.student_code),
+            (user["id"],payload.student_code,center_id),
         ).fetchone()
+        if not student:
+            raise HTTPException(status_code=409, detail="O'quvchi boshqa markazga biriktirilgan")
     return student
 
 @app.get("/v1/admin/teachers")
@@ -606,34 +616,45 @@ def list_groups(session=Depends(current_user), database=Depends(db_pool)):
 
 @app.post("/v1/admin/teachers", status_code=201)
 def create_teacher(payload: TeacherInput, session=Depends(require_roles("admin")), database=Depends(db_pool)):
+    profile = session["profile"]
+    center_id = require_center(profile)
     with database.connection() as conn:
-        user=conn.execute(
-            """INSERT INTO app_users(firebase_uid,full_name,phone,email,role)
-               VALUES(%s,%s,%s,%s,'teacher')
-               ON CONFLICT(firebase_uid) DO UPDATE SET full_name=EXCLUDED.full_name,
-                 phone=EXCLUDED.phone,email=EXCLUDED.email,role='teacher',updated_at=NOW()
+        user = conn.execute(
+            """INSERT INTO app_users(firebase_uid,full_name,phone,email,role,center_id)
+               VALUES(%s,%s,%s,%s,'teacher',%s)
+               ON CONFLICT(firebase_uid) DO UPDATE SET
+                 full_name=EXCLUDED.full_name, phone=EXCLUDED.phone,
+                 email=EXCLUDED.email, updated_at=NOW()
+               WHERE app_users.center_id=EXCLUDED.center_id AND app_users.role='teacher'
                RETURNING id""",
-            (payload.firebase_uid,payload.full_name.strip(),payload.phone,payload.email),
+            (payload.firebase_uid,payload.full_name.strip(),payload.phone,payload.email,center_id),
         ).fetchone()
-        teacher=conn.execute(
-            """INSERT INTO teachers(user_id,bio) VALUES(%s,%s)
+        if not user:
+            raise HTTPException(status_code=409, detail="Hisob boshqa markazga yoki rolga biriktirilgan")
+        teacher = conn.execute(
+            """INSERT INTO teachers(user_id,bio,center_id) VALUES(%s,%s,%s)
                ON CONFLICT(user_id) DO UPDATE SET bio=EXCLUDED.bio
+               WHERE teachers.center_id=EXCLUDED.center_id
                RETURNING id,user_id,bio""",
-            (user["id"],payload.bio),
+            (user["id"],payload.bio,center_id),
         ).fetchone()
+        if not teacher:
+            raise HTTPException(status_code=409, detail="Ustoz boshqa markazga biriktirilgan")
     return teacher
 
 @app.post("/v1/admin/groups", status_code=201)
 def create_group(payload: GroupInput, session=Depends(require_roles("admin")), database=Depends(db_pool)):
+    profile = session["profile"]
+    center_id = require_center(profile)
     with database.connection() as conn:
-        if payload.teacher_id and not conn.execute("SELECT id FROM teachers WHERE id=%s",(payload.teacher_id,)).fetchone():
-            raise HTTPException(status_code=404,detail="Teacher not found")
-        if payload.course_id and not conn.execute("SELECT id FROM courses WHERE id=%s",(payload.course_id,)).fetchone():
-            raise HTTPException(status_code=404,detail="Course not found")
+        if payload.teacher_id and not conn.execute("SELECT id FROM teachers WHERE id=%s AND center_id=%s",(payload.teacher_id,center_id)).fetchone():
+            raise HTTPException(status_code=404,detail="Teacher not found in this center")
+        if payload.course_id and not conn.execute("SELECT id FROM courses WHERE id=%s AND center_id=%s",(payload.course_id,center_id)).fetchone():
+            raise HTTPException(status_code=404,detail="Course not found in this center")
         return conn.execute(
-            """INSERT INTO study_groups(name,teacher_id,course_id,schedule_text)
-               VALUES(%s,%s,%s,%s) RETURNING id,name,teacher_id,course_id,schedule_text,is_active""",
-            (payload.name.strip(),payload.teacher_id,payload.course_id,payload.schedule_text),
+            """INSERT INTO study_groups(name,teacher_id,course_id,schedule_text,center_id)
+               VALUES(%s,%s,%s,%s,%s) RETURNING id,name,teacher_id,course_id,schedule_text,is_active""",
+            (payload.name.strip(),payload.teacher_id,payload.course_id,payload.schedule_text,center_id),
         ).fetchone()
 
 @app.post("/v1/scores", status_code=201)
