@@ -426,10 +426,26 @@ def admin_center_access(payload: AdminCenterAccessInput, claims=Depends(current_
                FROM app_users WHERE id=%s""",
             (user["id"],),
         ).fetchone()
+        owner = conn.execute(
+            "SELECT firebase_uid FROM app_users WHERE id=%s",
+            (center["owner_user_id"],),
+        ).fetchone()
+        admin_uids = [
+            row["firebase_uid"] for row in conn.execute(
+                """SELECT DISTINCT member.firebase_uid
+                   FROM admin_portals ap
+                   JOIN app_users member ON member.id=COALESCE(ap.teacher_user_id,ap.owner_user_id)
+                   WHERE ap.center_id=%s AND member.role='admin' AND member.is_active=TRUE""",
+                (center["id"],),
+            ).fetchall()
+        ]
 
     return {
         "center_id": center["id"],
         "center_name": center["name"],
+        "owner_uid": owner["firebase_uid"] if owner else firebase_uid,
+        "admin_uids": admin_uids,
+        "member_uids": admin_uids,
         "admin_code_hash": code_hash,
         "profile": profile,
     }
@@ -443,8 +459,9 @@ def get_my_center(session=Depends(current_user), database=Depends(db_pool)):
                 """SELECT c.id,c.name,c.owner_user_id,c.is_active,c.test_weight,
                           c.attendance_weight,c.homework_weight,c.parent_portal_enabled,
                           c.admin_code_hash,u.id AS user_id,u.firebase_uid,u.full_name,
-                          u.email,u.role,u.center_id
+                          u.email,u.role,u.center_id,owner.firebase_uid AS owner_uid
                    FROM app_users u JOIN centers c ON c.id=u.center_id
+                   JOIN app_users owner ON owner.id=c.owner_user_id
                    WHERE u.id=%s AND u.is_active=TRUE""",
                 (session["sub"],),
             ).fetchone()
@@ -453,14 +470,24 @@ def get_my_center(session=Depends(current_user), database=Depends(db_pool)):
                 """SELECT c.id,c.name,c.owner_user_id,c.is_active,c.test_weight,
                           c.attendance_weight,c.homework_weight,c.parent_portal_enabled,
                           c.admin_code_hash,u.id AS user_id,u.firebase_uid,u.full_name,
-                          u.email,u.role,u.center_id
+                          u.email,u.role,u.center_id,owner.firebase_uid AS owner_uid
                    FROM app_users u JOIN centers c ON c.id=u.center_id
+                   JOIN app_users owner ON owner.id=c.owner_user_id
                    WHERE u.firebase_uid=%s AND u.is_active=TRUE""",
                 (session["sub"],),
             ).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="Markaz profili topilmadi")
-    return row
+        if not row:
+            raise HTTPException(status_code=404, detail="Markaz profili topilmadi")
+        admin_uids = [
+            item["firebase_uid"] for item in conn.execute(
+                """SELECT DISTINCT member.firebase_uid
+                   FROM admin_portals ap
+                   JOIN app_users member ON member.id=COALESCE(ap.teacher_user_id,ap.owner_user_id)
+                   WHERE ap.center_id=%s AND member.role='admin' AND member.is_active=TRUE""",
+                (row["id"],),
+            ).fetchall()
+        ]
+    return {**row, "admin_uids": admin_uids, "member_uids": admin_uids}
 
 
 @app.get("/v1/students")
