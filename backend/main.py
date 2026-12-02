@@ -662,19 +662,21 @@ def create_group(payload: GroupInput, session=Depends(require_roles("admin")), d
 
 @app.post("/v1/scores", status_code=201)
 def add_score(payload: ScoreInput, session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
-    profile=session["profile"]
+    profile = session["profile"]
+    center_id = require_center(profile)
     with database.connection() as conn:
-        if profile["role"]=="teacher":
-            teacher_id=teacher_group_check(conn,profile,payload.group_id,payload.student_id)
+        if profile["role"] == "teacher":
+            teacher_id = teacher_group_check(conn, profile, payload.group_id, payload.student_id)
         else:
-            teacher_id=None
-            if not conn.execute("SELECT id FROM students WHERE id=%s",(payload.student_id,)).fetchone():
-                raise HTTPException(status_code=404,detail="Student not found")
+            teacher_id = None
+            can_access_student(conn, profile, payload.student_id)
+            if not conn.execute("SELECT 1 FROM study_groups WHERE id=%s AND center_id=%s", (payload.group_id, center_id)).fetchone():
+                raise HTTPException(status_code=404, detail="Guruh topilmadi")
         return conn.execute(
-            """INSERT INTO scores(student_id,group_id,teacher_id,points,reason)
-               VALUES(%s,%s,%s,%s,%s)
+            """INSERT INTO scores(student_id,group_id,teacher_id,points,reason,center_id)
+               VALUES(%s,%s,%s,%s,%s,%s)
                RETURNING id,student_id,group_id,teacher_id,points,reason,created_at""",
-            (payload.student_id,payload.group_id,teacher_id,payload.points,payload.reason),
+            (payload.student_id,payload.group_id,teacher_id,payload.points,payload.reason,center_id),
         ).fetchone()
 
 @app.get("/v1/scores")
@@ -721,22 +723,25 @@ def list_scores(student_id: Optional[UUID]=Query(default=None), session=Depends(
 @app.post("/v1/attendance", status_code=201)
 def add_attendance(payload: AttendanceInput, session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
     if payload.status not in {"present","absent","late","excused"}:
-        raise HTTPException(status_code=422,detail="Invalid attendance status")
-    profile=session["profile"]
+        raise HTTPException(status_code=422, detail="Invalid attendance status")
+    profile = session["profile"]
+    center_id = require_center(profile)
     with database.connection() as conn:
-        if profile["role"]=="teacher":
-            teacher_id=teacher_group_check(conn,profile,payload.group_id,payload.student_id)
+        if profile["role"] == "teacher":
+            teacher_id = teacher_group_check(conn, profile, payload.group_id, payload.student_id)
         else:
-            teacher_id=None
-            if not conn.execute("SELECT id FROM students WHERE id=%s",(payload.student_id,)).fetchone():
-                raise HTTPException(status_code=404,detail="Student not found")
+            teacher_id = None
+            can_access_student(conn, profile, payload.student_id)
+            if not conn.execute("SELECT 1 FROM study_groups WHERE id=%s AND center_id=%s", (payload.group_id, center_id)).fetchone():
+                raise HTTPException(status_code=404, detail="Guruh topilmadi")
         return conn.execute(
-            """INSERT INTO attendance(student_id,group_id,teacher_id,attendance_date,status,note)
-               VALUES(%s,%s,%s,CURRENT_DATE,%s,%s)
+            """INSERT INTO attendance(student_id,group_id,teacher_id,attendance_date,status,note,center_id)
+               VALUES(%s,%s,%s,CURRENT_DATE,%s,%s,%s)
                ON CONFLICT(student_id,group_id,attendance_date) DO UPDATE SET
                  teacher_id=EXCLUDED.teacher_id,status=EXCLUDED.status,note=EXCLUDED.note
+               WHERE attendance.center_id=EXCLUDED.center_id
                RETURNING id,student_id,group_id,teacher_id,attendance_date,status,note,created_at""",
-            (payload.student_id,payload.group_id,teacher_id,payload.status,payload.note),
+            (payload.student_id,payload.group_id,teacher_id,payload.status,payload.note,center_id),
         ).fetchone()
 
 @app.get("/v1/attendance")
@@ -783,15 +788,16 @@ def list_attendance(student_id: Optional[UUID]=Query(default=None), session=Depe
 @app.post("/v1/admin/payments", status_code=201)
 def add_payment(payload: PaymentInput, session=Depends(require_roles("admin")), database=Depends(db_pool)):
     if payload.status not in {"paid","pending","cancelled","refunded"}:
-        raise HTTPException(status_code=422,detail="Invalid payment status")
+        raise HTTPException(status_code=422, detail="Invalid payment status")
+    profile = session["profile"]
+    center_id = require_center(profile)
     with database.connection() as conn:
-        if not conn.execute("SELECT id FROM students WHERE id=%s",(payload.student_id,)).fetchone():
-            raise HTTPException(status_code=404,detail="Student not found")
+        can_access_student(conn, profile, payload.student_id)
         return conn.execute(
-            """INSERT INTO payments(student_id,amount,payment_date,period_month,method,status,note)
-               VALUES(%s,%s,COALESCE(%s::date,CURRENT_DATE),%s::date,%s,%s,%s)
+            """INSERT INTO payments(student_id,amount,payment_date,period_month,method,status,note,center_id)
+               VALUES(%s,%s,COALESCE(%s::date,CURRENT_DATE),%s::date,%s,%s,%s,%s)
                RETURNING id,student_id,amount,currency,payment_date,period_month,method,status,note,created_at""",
-            (payload.student_id,payload.amount,payload.payment_date,payload.period_month,payload.method,payload.status,payload.note),
+            (payload.student_id,payload.amount,payload.payment_date,payload.period_month,payload.method,payload.status,payload.note,center_id),
         ).fetchone()
 
 @app.get("/v1/payments")
