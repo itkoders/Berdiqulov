@@ -77,6 +77,22 @@ class TalimNazoratiApi(
         }
     }
 
+    suspend fun createOrJoinAdminCenter(
+        centerName: String?,
+        adminCode: String,
+        fullName: String
+    ): JSONObject {
+        require(adminCode.trim().length >= 4) { "Admin kodi kamida 4 ta belgidan iborat bo'lishi kerak." }
+        val payload = JSONObject()
+            .put("admin_code", adminCode.trim())
+            .put("full_name", fullName.trim().ifBlank { "Administrator" })
+        if (!centerName.isNullOrBlank()) payload.put("center_name", centerName.trim())
+        return JSONObject(request("POST", "/v1/admin/center-access", payload))
+    }
+
+    suspend fun getMyCenter(): JSONObject =
+        JSONObject(request("GET", "/v1/me/center"))
+
     suspend fun getMyProfile(): JSONObject =
         JSONObject(request("GET", "/v1/me"))
 
