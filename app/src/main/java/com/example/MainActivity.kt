@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -149,6 +150,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val pendingCrashReport = java.io.File(filesDir, "last_crash_report.txt")
+        if (pendingCrashReport.exists()) {
+            AlertDialog.Builder(this)
+                .setTitle("TA'LIM NAZORATI avval kutilmaganda yopildi")
+                .setMessage("Oldingi ishga tushishda xatolik yuz berdi. Sababini aniqlash uchun texnik hisobotni yuborishingiz mumkin. Hisobot avtomatik yuborilmaydi.")
+                .setPositiveButton("Hisobotni yuborish") { _, _ ->
+                    TalimNazoratiApp.sharePendingReport(this)
+                }
+                .setNegativeButton("Keyinroq", null)
+                .show()
+        }
         enableEdgeToEdge()
         AppNotificationHelper.ensureChannels(this)
         pendingOpenTab.value = intent?.getStringExtra(AppNotificationHelper.EXTRA_OPEN_TAB)
