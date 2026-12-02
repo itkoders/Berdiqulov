@@ -556,25 +556,23 @@ def create_student(payload: StudentInput, session=Depends(require_roles("admin")
                ON CONFLICT(firebase_uid) DO UPDATE SET
                  full_name=EXCLUDED.full_name, phone=EXCLUDED.phone,
                  email=EXCLUDED.email, updated_at=NOW()
-               WHERE app_users.center_id=EXCLUDED.center_id
+               WHERE app_users.center_id=EXCLUDED.center_id AND app_users.role='student'
                RETURNING id""",
-            (payload.firebase_uid,payload.full_name.strip(),payload.phone,payload.email,center_id),
+            (payload.firebase_uid,payload.full_name.strip(),payload.phone,payload.email,center_id)
         ).fetchone()
         if not user:
-            raise HTTPException(status_code=409, detail="Hisob boshqa markazga biriktirilgan")
+            raise HTTPException(status_code=409, detail="Bu Firebase hisobi boshqa markaz yoki rolga biriktirilgan")
         student = conn.execute(
             """INSERT INTO students(user_id,student_code,center_id)
                VALUES(%s,%s,%s)
                ON CONFLICT(user_id) DO UPDATE SET student_code=EXCLUDED.student_code
                WHERE students.center_id=EXCLUDED.center_id
-               RETURNING id,student_code,user_id""",
-            (user["id"],payload.student_code,center_id),
+               RETURNING id,student_code,user_id,center_id""",
+            (user["id"],payload.student_code,center_id)
         ).fetchone()
         if not student:
             raise HTTPException(status_code=409, detail="O'quvchi boshqa markazga biriktirilgan")
-    return student
-
-@app.get("/v1/admin/teachers")
+        return student@app.get("/v1/admin/teachers")
 def list_teachers(session=Depends(require_roles("admin")), database=Depends(db_pool)):
     center_id = require_center(session["profile"])
     with database.connection() as conn:
@@ -619,41 +617,44 @@ def create_teacher(payload: TeacherInput, session=Depends(require_roles("admin")
             """INSERT INTO app_users(firebase_uid,full_name,phone,email,role,center_id)
                VALUES(%s,%s,%s,%s,'teacher',%s)
                ON CONFLICT(firebase_uid) DO UPDATE SET
-                 full_name=EXCLUDED.full_name, phone=EXCLUDED.phone,
-                 email=EXCLUDED.email, updated_at=NOW()
+                 full_name=EXCLUDED.full_name,phone=EXCLUDED.phone,email=EXCLUDED.email,
+                 updated_at=NOW()
                WHERE app_users.center_id=EXCLUDED.center_id AND app_users.role='teacher'
                RETURNING id""",
-            (payload.firebase_uid,payload.full_name.strip(),payload.phone,payload.email,center_id),
+            (payload.firebase_uid,payload.full_name.strip(),payload.phone,payload.email,center_id)
         ).fetchone()
         if not user:
-            raise HTTPException(status_code=409, detail="Hisob boshqa markazga yoki rolga biriktirilgan")
+            raise HTTPException(status_code=409, detail="Bu Firebase hisobi boshqa markaz yoki rolga biriktirilgan")
         teacher = conn.execute(
-            """INSERT INTO teachers(user_id,bio,center_id) VALUES(%s,%s,%s)
-               ON CONFLICT(user_id) DO UPDATE SET bio=EXCLUDED.bio
+            """INSERT INTO teachers(user_id,bio,center_id,phone)
+               VALUES(%s,%s,%s,%s)
+               ON CONFLICT(user_id) DO UPDATE SET bio=EXCLUDED.bio,phone=EXCLUDED.phone
                WHERE teachers.center_id=EXCLUDED.center_id
-               RETURNING id,user_id,bio""",
-            (user["id"],payload.bio,center_id),
+               RETURNING id,user_id,bio,center_id""",
+            (user["id"],payload.bio,center_id,payload.phone)
         ).fetchone()
         if not teacher:
             raise HTTPException(status_code=409, detail="Ustoz boshqa markazga biriktirilgan")
-    return teacher
-
-@app.post("/v1/admin/groups", status_code=201)
+        return teacher@app.post("/v1/admin/groups", status_code=201)
 def create_group(payload: GroupInput, session=Depends(require_roles("admin")), database=Depends(db_pool)):
-    profile = session["profile"]
-    center_id = require_center(profile)
+    center_id = require_center(session["profile"])
     with database.connection() as conn:
-        if payload.teacher_id and not conn.execute("SELECT id FROM teachers WHERE id=%s AND center_id=%s",(payload.teacher_id,center_id)).fetchone():
-            raise HTTPException(status_code=404,detail="Teacher not found in this center")
-        if payload.course_id and not conn.execute("SELECT id FROM courses WHERE id=%s AND center_id=%s",(payload.course_id,center_id)).fetchone():
-            raise HTTPException(status_code=404,detail="Course not found in this center")
+        if payload.teacher_id and not conn.execute(
+            "SELECT 1 FROM teachers WHERE id=%s AND center_id=%s",
+            (payload.teacher_id,center_id)
+        ).fetchone():
+            raise HTTPException(status_code=404,detail="Ustoz topilmadi")
+        if payload.course_id and not conn.execute(
+            "SELECT 1 FROM courses WHERE id=%s AND center_id=%s",
+            (payload.course_id,center_id)
+        ).fetchone():
+            raise HTTPException(status_code=404,detail="Kurs topilmadi")
         return conn.execute(
             """INSERT INTO study_groups(name,teacher_id,course_id,schedule_text,center_id)
-               VALUES(%s,%s,%s,%s,%s) RETURNING id,name,teacher_id,course_id,schedule_text,is_active""",
-            (payload.name.strip(),payload.teacher_id,payload.course_id,payload.schedule_text,center_id),
-        ).fetchone()
-
-@app.post("/v1/scores", status_code=201)
+               VALUES(%s,%s,%s,%s,%s)
+               RETURNING id,name,teacher_id,course_id,schedule_text,is_active,center_id""",
+            (payload.name.strip(),payload.teacher_id,payload.course_id,payload.schedule_text,center_id)
+        ).fetchone()@app.post("/v1/scores", status_code=201)
 def add_score(payload: ScoreInput, session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
     profile = session["profile"]
     center_id = require_center(profile)
