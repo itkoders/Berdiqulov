@@ -576,6 +576,28 @@ fun AuthScreen(
                                             color = SuccessGreen
                                         )
                                     }
+
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (!isLoading) {
+                                                isLoading = true
+                                                GoogleAuthHelper.signOut(
+                                                    credentialManager = credentialManager,
+                                                    scope = scope,
+                                                    onSignOutComplete = {
+                                                        isCloudConnected = false
+                                                        isLoading = false
+                                                        errorMessage = "Google hisobdan chiqildi. Endi kerakli Google hisob bilan qayta kiring."
+                                                    }
+                                                )
+                                            }
+                                        },
+                                        enabled = !isLoading,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Google hisobini almashtirish")
+                                    }
                                 }
                             }
                         }
