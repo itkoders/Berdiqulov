@@ -1,4 +1,5 @@
 import os
+import hashlib
 from contextlib import asynccontextmanager
 from typing import Optional
 from uuid import UUID
@@ -204,6 +205,12 @@ def local_login(payload: LocalLoginInput, database=Depends(db_pool)):
     return {"access_token": issue_local_token(str(row["id"]), row["role"]), "token_type": "bearer", "expires_in": 43200, "profile": profile}
 
 
+class AdminCenterAccessInput(BaseModel):
+    center_name: Optional[str] = Field(default=None, max_length=120)
+    admin_code: str = Field(min_length=4, max_length=128)
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=160)
+
+
 class ProfileInput(BaseModel):
     full_name: str = Field(min_length=2, max_length=160)
     phone: Optional[str] = Field(default=None, max_length=40)
@@ -308,6 +315,153 @@ def upsert_me(payload: ProfileInput, session=Depends(current_user), database=Dep
                 (uid, payload.full_name.strip(), payload.phone, email),
             ).fetchone()
     return row
+
+@app.post("/v1/admin/center-access", status_code=200)
+def admin_center_access(payload: AdminCenterAccessInput, claims=Depends(current_user), database=Depends(db_pool)):
+    # Center owners must authenticate with a verified Firebase/Google account.
+    if claims.get("auth_type") == "local" or not claims.get("email_verified"):
+        raise HTTPException(status_code=403, detail="Admin markaz ochish uchun tasdiqlangan Google hisobi kerak.")
+
+    firebase_uid = str(claims.get("sub") or "").strip()
+    email = str(claims.get("email") or "").strip().lower() or None
+    if not firebase_uid:
+        raise HTTPException(status_code=401, detail="Google hisob identifikatori topilmadi.")
+
+    clean_code = "".join(payload.admin_code.split())
+    if len(clean_code) < 4:
+        raise HTTPException(status_code=422, detail="Admin kodi kamida 4 ta belgidan iborat bo'lishi kerak.")
+    code_hash = hashlib.sha256(("admin_access:" + clean_code).encode("utf-8")).hexdigest()
+    requested_name = (payload.center_name or "").strip()[:120]
+    full_name = (payload.full_name or claims.get("name") or (email or "Administrator").split("@")[0]).strip()[:160]
+    if len(full_name) < 2:
+        full_name = "Administrator"
+
+    with database.connection() as conn:
+        # Serialize attempts for the same code so two simultaneous requests cannot create duplicates.
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (code_hash,))
+        user = conn.execute(
+            "SELECT id, role, center_id, is_active FROM app_users WHERE firebase_uid=%s FOR UPDATE",
+            (firebase_uid,),
+        ).fetchone()
+        if user and not user["is_active"]:
+            raise HTTPException(status_code=403, detail="Bu hisob bloklangan.")
+        if user and user["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Bu Google hisobi boshqa rolga biriktirilgan.")
+
+        center = conn.execute(
+            """SELECT id,name,owner_user_id,is_active,admin_code_hash
+               FROM centers WHERE admin_code_hash=%s AND is_active=TRUE
+               ORDER BY created_at LIMIT 1 FOR UPDATE""",
+            (code_hash,),
+        ).fetchone()
+
+        if center is None and not requested_name:
+            raise HTTPException(status_code=404, detail="Bunday Admin kodi topilmadi. Yangi markaz ochish rejimini tanlang.")
+
+        if center is None:
+            if user and user["center_id"]:
+                raise HTTPException(status_code=409, detail="Bu hisob allaqachon boshqa markazga biriktirilgan.")
+            if user is None:
+                user = conn.execute(
+                    """INSERT INTO app_users(firebase_uid,full_name,email,role)
+                       VALUES(%s,%s,%s,'admin')
+                       RETURNING id,role,center_id,is_active""",
+                    (firebase_uid, full_name, email),
+                ).fetchone()
+            center_id = str(__import__("uuid").uuid4())
+            center = conn.execute(
+                """INSERT INTO centers(id,name,owner_user_id,admin_code_hash)
+                   VALUES(%s,%s,%s,%s)
+                   RETURNING id,name,owner_user_id,is_active,admin_code_hash""",
+                (center_id, requested_name, user["id"], code_hash),
+            ).fetchone()
+            conn.execute(
+                "UPDATE app_users SET center_id=%s,updated_at=NOW() WHERE id=%s",
+                (center_id, user["id"]),
+            )
+            portal_owner_id = user["id"]
+            portal_teacher_id = None
+            action = "center.created"
+        else:
+            center_id = center["id"]
+            if user and user["center_id"] and user["center_id"] != center_id:
+                raise HTTPException(status_code=409, detail="Bu hisob boshqa markazga biriktirilgan.")
+            if user is None:
+                user = conn.execute(
+                    """INSERT INTO app_users(firebase_uid,full_name,email,role,center_id)
+                       VALUES(%s,%s,%s,'admin',%s)
+                       RETURNING id,role,center_id,is_active""",
+                    (firebase_uid, full_name, email, center_id),
+                ).fetchone()
+            elif not user["center_id"]:
+                conn.execute(
+                    "UPDATE app_users SET center_id=%s,updated_at=NOW() WHERE id=%s",
+                    (center_id, user["id"]),
+                )
+            portal_owner_id = center["owner_user_id"]
+            portal_teacher_id = user["id"] if user["id"] != center["owner_user_id"] else None
+            action = "center.admin_joined"
+
+        portal_exists = conn.execute(
+            """SELECT 1 FROM admin_portals
+               WHERE center_id=%s AND owner_user_id=%s
+                 AND teacher_user_id IS NOT DISTINCT FROM %s
+               LIMIT 1""",
+            (center_id, portal_owner_id, portal_teacher_id),
+        ).fetchone()
+        if not portal_exists:
+            conn.execute(
+                """INSERT INTO admin_portals(center_id,owner_user_id,teacher_user_id)
+                   VALUES(%s,%s,%s)""",
+                (center_id, portal_owner_id, portal_teacher_id),
+            )
+
+        conn.execute(
+            """INSERT INTO audit_logs(actor_user_id,action,entity_type,entity_id,details,center_id)
+               VALUES(%s,%s,'center',%s,%s::jsonb,%s)""",
+            (user["id"], action, center_id, '{"source":"android"}', center_id),
+        )
+        profile = conn.execute(
+            """SELECT id,firebase_uid,full_name,phone,email,role,is_active,center_id
+               FROM app_users WHERE id=%s""",
+            (user["id"],),
+        ).fetchone()
+
+    return {
+        "center_id": center["id"],
+        "center_name": center["name"],
+        "admin_code_hash": code_hash,
+        "profile": profile,
+    }
+
+
+@app.get("/v1/me/center")
+def get_my_center(session=Depends(current_user), database=Depends(db_pool)):
+    with database.connection() as conn:
+        if session.get("auth_type") == "local":
+            row = conn.execute(
+                """SELECT c.id,c.name,c.owner_user_id,c.is_active,c.test_weight,
+                          c.attendance_weight,c.homework_weight,c.parent_portal_enabled,
+                          c.admin_code_hash,u.id AS user_id,u.firebase_uid,u.full_name,
+                          u.email,u.role,u.center_id
+                   FROM app_users u JOIN centers c ON c.id=u.center_id
+                   WHERE u.id=%s AND u.is_active=TRUE""",
+                (session["sub"],),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """SELECT c.id,c.name,c.owner_user_id,c.is_active,c.test_weight,
+                          c.attendance_weight,c.homework_weight,c.parent_portal_enabled,
+                          c.admin_code_hash,u.id AS user_id,u.firebase_uid,u.full_name,
+                          u.email,u.role,u.center_id
+                   FROM app_users u JOIN centers c ON c.id=u.center_id
+                   WHERE u.firebase_uid=%s AND u.is_active=TRUE""",
+                (session["sub"],),
+            ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Markaz profili topilmadi")
+    return row
+
 
 @app.get("/v1/students")
 def list_students(session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
