@@ -255,6 +255,48 @@ class TalimNazoratiApi(
         return JSONObject(request("POST","/v1/notifications",body))
     }
 
+    suspend fun createHomework(studentId:String,groupId:String,title:String,content:String,assignedDate:String,status:String,readinessScore:Int,comment:String):JSONObject {
+        val p=JSONObject().put("student_id",studentId).put("group_id",groupId).put("title",title).put("content",content)
+            .put("assigned_date",assignedDate).put("completion_status",status).put("readiness_score",readinessScore).put("teacher_comment",comment)
+        return JSONObject(request("POST","/v1/homework",p))
+    }
+    suspend fun listHomework(studentId:String?=null):JSONArray =
+        JSONArray(request("GET","/v1/homework"+(studentId?.let{"?student_id=$it"}?: "")))
+
+    suspend fun createTest(title:String,subject:String,groupId:String,durationMinutes:Int,questions:JSONArray):JSONObject {
+        val p=JSONObject().put("title",title).put("subject",subject).put("group_id",groupId)
+            .put("duration_minutes",durationMinutes).put("questions",questions)
+        return JSONObject(request("POST","/v1/tests",p))
+    }
+    suspend fun listTests():JSONArray = JSONArray(request("GET","/v1/tests"))
+
+    suspend fun createTestAttempt(key:String,testId:String,studentId:String,groupId:String,mode:String,answers:JSONArray,
+        correct:Int,wrongCount:Int,percentage:Double,wrongQuestions:JSONArray,uncertain:JSONArray,theta:Double,se:Double):JSONObject {
+        val p=JSONObject().put("attempt_key",key).put("test_id",testId).put("student_id",studentId).put("group_id",groupId)
+            .put("mode",mode).put("answers",answers).put("correct_count",correct).put("wrong_count",wrongCount)
+            .put("percentage",percentage).put("wrong_questions",wrongQuestions).put("uncertain_questions",uncertain)
+            .put("rasch_theta",theta).put("rasch_se",se)
+        return JSONObject(request("POST","/v1/test-attempts",p))
+    }
+    suspend fun listTestAttempts(studentId:String?=null):JSONArray =
+        JSONArray(request("GET","/v1/test-attempts"+(studentId?.let{"?student_id=$it"}?: "")))
+
+    suspend fun createPayment(studentId:String,amount:Double,paymentDate:String,periodMonth:String,method:String,status:String,note:String):JSONObject {
+        val p=JSONObject().put("student_id",studentId).put("amount",amount).put("payment_date",paymentDate)
+            .put("period_month",periodMonth).put("method",method).put("status",status).put("note",note)
+        return JSONObject(request("POST","/v1/admin/payments",p))
+    }
+    suspend fun listPayments(studentId:String?=null):JSONArray =
+        JSONArray(request("GET","/v1/payments"+(studentId?.let{"?student_id=$it"}?: "")))
+
+    suspend fun createNotification(studentId:String,type:String,title:String,message:String,sentTelegram:Boolean):JSONObject {
+        val p=JSONObject().put("student_id",studentId).put("type",type).put("title",title).put("message",message).put("sent_telegram",sentTelegram)
+        return JSONObject(request("POST","/v1/notifications",p))
+    }
+    suspend fun listNotifications():JSONArray = JSONArray(request("GET","/v1/notifications"))
+    suspend fun markNotificationRead(id:String):JSONObject =
+        JSONObject(request("POST","/v1/notifications/$id/read",JSONObject()))
+
     private suspend fun request(
         method: String,
         path: String,
