@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-talimnaz-e4451e5e-afae-4d6a-9b6f-cd71e84e9505",
+      "database": "(default)",
       "rules": "firestore.rules"
     }
   ],
