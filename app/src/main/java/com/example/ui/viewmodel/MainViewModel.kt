@@ -141,40 +141,6 @@ class MainViewModel(
     private var didAutoBackfillPortals = false
     private var lastSyncedTeacherStamp = ""
 
-    init {
-        initializeSession()
-        viewModelScope.launch {
-            sessionState.collect { state ->
-                if (state is UiState.Success) {
-                    if (!didAutoBackfillPortals) {
-                        val needsBackfill = state.data.students.any { it.portalKey.isBlank() || it.portalCode.isBlank() }
-                        if (needsBackfill) {
-                            didAutoBackfillPortals = true
-                            syncAllStudentPortalsInternal(state.data, silent = true)
-                        } else if (state.data.students.isNotEmpty()) {
-                            didAutoBackfillPortals = true
-                        }
-                    }
-                    if (state.data.isAdmin) {
-                        val stamp = state.data.teachers.joinToString("|") {
-                            "${it.id}:${it.teacherUid}:${it.active}:${it.assignedGroupIds.joinToString(",")}"
-                        } + "::" + state.data.groups.size + "::" + state.data.students.size
-                        if (stamp != lastSyncedTeacherStamp) {
-                            lastSyncedTeacherStamp = stamp
-                            state.data.teachers.filter { it.isClaimedByTeacher() && it.active }.forEach { teacher ->
-                                repository.syncTeacherMembershipToAssignedDocs(
-                                    center = state.data.center,
-                                    teacher = teacher,
-                                    groups = state.data.groups,
-                                    students = state.data.students
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     fun updateNetworkStatus(online: Boolean) {
         _isOnline.value = online
@@ -427,6 +393,42 @@ class MainViewModel(
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    init {
+        initializeSession()
+        viewModelScope.launch {
+            sessionState.collect { state ->
+                if (state is UiState.Success) {
+                    if (!didAutoBackfillPortals) {
+                        val needsBackfill = state.data.students.any { it.portalKey.isBlank() || it.portalCode.isBlank() }
+                        if (needsBackfill) {
+                            didAutoBackfillPortals = true
+                            syncAllStudentPortalsInternal(state.data, silent = true)
+                        } else if (state.data.students.isNotEmpty()) {
+                            didAutoBackfillPortals = true
+                        }
+                    }
+                    if (state.data.isAdmin) {
+                        val stamp = state.data.teachers.joinToString("|") {
+                            "${it.id}:${it.teacherUid}:${it.active}:${it.assignedGroupIds.joinToString(",")}"
+                        } + "::" + state.data.groups.size + "::" + state.data.students.size
+                        if (stamp != lastSyncedTeacherStamp) {
+                            lastSyncedTeacherStamp = stamp
+                            state.data.teachers.filter { it.isClaimedByTeacher() && it.active }.forEach { teacher ->
+                                repository.syncTeacherMembershipToAssignedDocs(
+                                    center = state.data.center,
+                                    teacher = teacher,
+                                    groups = state.data.groups,
+                                    students = state.data.students
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
 
     private data class BaseSlice(
         val center: TutoringCenter?,
