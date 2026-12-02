@@ -34,6 +34,48 @@ class TalimNazoratiApi(
             .build()
     }
 
+    /**
+     * Signs in with a local username/password account.
+     * The returned access token is intentionally not persisted by this API class.
+     * The caller must store it in Android Keystore-backed storage before using it.
+     */
+    suspend fun loginWithPassword(username: String, password: String): JSONObject {
+        require(username.isNotBlank()) { "Loginni kiriting." }
+        require(password.isNotBlank()) { "Parolni kiriting." }
+        val payload = JSONObject()
+            .put("username", username.trim())
+            .put("password", password)
+        return JSONObject(publicRequest("POST", "/v1/auth/login", payload))
+    }
+
+    private suspend fun publicRequest(
+        method: String,
+        path: String,
+        payload: JSONObject? = null
+    ): String = withContext(Dispatchers.IO) {
+        val builder = Request.Builder()
+            .url(BASE_URL + path)
+            .header("Accept", "application/json")
+        val request = when (method) {
+            "POST" -> builder
+                .post((payload ?: JSONObject()).toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            else -> throw IllegalArgumentException("Qo'llab-quvvatlanmaydigan HTTP usuli: $method")
+        }
+        client.newCall(request).execute().use { response ->
+            val responseText = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val detail = try {
+                    JSONObject(responseText).optString("detail", response.message)
+                } catch (_: Exception) {
+                    response.message
+                }
+                throw ApiException(response.code, detail.ifBlank { "Server xatosi" })
+            }
+            responseText
+        }
+    }
+
     suspend fun getMyProfile(): JSONObject =
         JSONObject(request("GET", "/v1/me"))
 
