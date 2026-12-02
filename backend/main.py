@@ -583,3 +583,209 @@ def list_payments(student_id: Optional[UUID]=Query(default=None), session=Depend
         return conn.execute(
             "SELECT id,student_id,amount,currency,payment_date,period_month,method,status,note,created_at FROM payments ORDER BY payment_date DESC LIMIT 500"
         ).fetchall()
+
+
+# Full learning workflow endpoints (Neon/PostgreSQL)
+class HomeworkInput(BaseModel):
+    student_id: UUID
+    group_id: Optional[UUID] = None
+    title: str = Field(min_length=1, max_length=240)
+    content: str = Field(default="", max_length=12000)
+    completion_status: str = Field(default="BAJARILDI", max_length=32)
+    readiness_score: int = Field(default=100, ge=0, le=100)
+    teacher_comment: Optional[str] = Field(default=None, max_length=4000)
+    assigned_date: Optional[str] = None
+
+class AssessmentTestInput(BaseModel):
+    title: str = Field(min_length=1, max_length=240)
+    subject: str = Field(default="", max_length=120)
+    group_id: Optional[UUID] = None
+    duration_minutes: int = Field(default=30, ge=1, le=600)
+    questions: list[dict] = Field(default_factory=list)
+
+class TestAttemptInput(BaseModel):
+    test_id: UUID
+    student_id: UUID
+    group_id: Optional[UUID] = None
+    mode: str = Field(default="ONLAYN", max_length=32)
+    answers: list = Field(default_factory=list)
+    correct_count: int = Field(default=0, ge=0)
+    wrong_count: int = Field(default=0, ge=0)
+    percentage: float = Field(default=0, ge=0, le=100)
+    wrong_questions: list[int] = Field(default_factory=list)
+    uncertain_questions: list[int] = Field(default_factory=list)
+    rasch_theta: float = 0
+    rasch_se: float = 0
+    attempt_key: Optional[str] = Field(default=None, max_length=160)
+
+class NotificationInput(BaseModel):
+    student_id: Optional[UUID] = None
+    type: str = Field(min_length=1, max_length=60)
+    title: str = Field(min_length=1, max_length=240)
+    message: str = Field(min_length=1, max_length=8000)
+
+@app.get("/v1/homework")
+def list_homework(student_id: Optional[UUID]=Query(default=None), session=Depends(current_user), database=Depends(db_pool)):
+    profile=profile_for(session,database)
+    with database.connection() as conn:
+        if profile["role"] in ("student","parent"):
+            if student_id is None:
+                if profile["role"]=="student":
+                    own=conn.execute("SELECT id FROM students WHERE user_id=%s",(profile["id"],)).fetchone()
+                    if not own: return []
+                    student_id=own["id"]
+                else:
+                    linked=conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s",(profile["id"],)).fetchall()
+                    ids=[x["student_id"] for x in linked]
+                    if not ids: return []
+                    return conn.execute("SELECT id,student_id,group_id,assigned_date,title,content,completion_status,readiness_score,teacher_comment,created_at FROM homework WHERE student_id=ANY(%s) ORDER BY assigned_date DESC LIMIT 500",(ids,)).fetchall()
+            can_access_student(conn,profile,student_id)
+            return conn.execute("SELECT id,student_id,group_id,assigned_date,title,content,completion_status,readiness_score,teacher_comment,created_at FROM homework WHERE student_id=%s ORDER BY assigned_date DESC LIMIT 500",(student_id,)).fetchall()
+        if profile["role"]=="teacher":
+            return conn.execute("""SELECT h.id,h.student_id,h.group_id,h.assigned_date,h.title,h.content,h.completion_status,h.readiness_score,h.teacher_comment,h.created_at
+                FROM homework h JOIN teachers t ON t.id=h.teacher_id WHERE t.user_id=%s ORDER BY h.assigned_date DESC LIMIT 500""",(profile["id"],)).fetchall()
+        return conn.execute("SELECT id,student_id,group_id,assigned_date,title,content,completion_status,readiness_score,teacher_comment,created_at FROM homework ORDER BY assigned_date DESC LIMIT 500").fetchall()
+
+@app.post("/v1/homework", status_code=201)
+def save_homework(payload: HomeworkInput, session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
+    if payload.completion_status not in {"BAJARILDI","QISMAN","BAJARILMADI"}:
+        raise HTTPException(status_code=422,detail="Invalid homework status")
+    with database.connection() as conn:
+        teacher_id=teacher_for(session["profile"],conn) if session["profile"]["role"]=="teacher" else None
+        if teacher_id:
+            if not payload.group_id:
+                raise HTTPException(status_code=422,detail="Group is required for teacher homework")
+            teacher_group_check(conn,session["profile"],payload.group_id,payload.student_id)
+        else:
+            if not conn.execute("SELECT id FROM students WHERE id=%s",(payload.student_id,)).fetchone():
+                raise HTTPException(status_code=404,detail="Student not found")
+        return conn.execute("""INSERT INTO homework(student_id,group_id,teacher_id,assigned_date,title,content,completion_status,readiness_score,teacher_comment)
+            VALUES(%s,%s,%s,COALESCE(%s::date,CURRENT_DATE),%s,%s,%s,%s,%s)
+            RETURNING id,student_id,group_id,teacher_id,assigned_date,title,content,completion_status,readiness_score,teacher_comment,created_at""",
+            (payload.student_id,payload.group_id,teacher_id,payload.assigned_date,payload.title.strip(),payload.content,payload.completion_status,payload.readiness_score,payload.teacher_comment)).fetchone()
+
+@app.get("/v1/tests")
+def list_tests(group_id: Optional[UUID]=Query(default=None), session=Depends(current_user), database=Depends(db_pool)):
+    profile=profile_for(session,database)
+    with database.connection() as conn:
+        if profile["role"]=="teacher":
+            return conn.execute("""SELECT a.id,a.title,a.subject,a.group_id,a.duration_minutes,a.questions,a.anchor_calibrated,a.created_at
+                FROM assessment_tests a JOIN teachers t ON t.id=a.teacher_id WHERE t.user_id=%s ORDER BY a.created_at DESC LIMIT 300""",(profile["id"],)).fetchall()
+        if profile["role"] in ("student","parent"):
+            if profile["role"]=="student":
+                row=conn.execute("SELECT id FROM students WHERE user_id=%s",(profile["id"],)).fetchone()
+                ids=[row["id"]] if row else []
+            else:
+                ids=[x["student_id"] for x in conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s",(profile["id"],)).fetchall()]
+            if not ids: return []
+            return conn.execute("""SELECT DISTINCT a.id,a.title,a.subject,a.group_id,a.duration_minutes,a.questions,a.anchor_calibrated,a.created_at
+                FROM assessment_tests a LEFT JOIN enrollments e ON e.group_id=a.group_id
+                WHERE e.student_id=ANY(%s) AND e.status='active' ORDER BY a.created_at DESC LIMIT 300""",(ids,)).fetchall()
+        if group_id:
+            return conn.execute("SELECT id,title,subject,group_id,duration_minutes,questions,anchor_calibrated,created_at FROM assessment_tests WHERE group_id=%s ORDER BY created_at DESC",(group_id,)).fetchall()
+        return conn.execute("SELECT id,title,subject,group_id,duration_minutes,questions,anchor_calibrated,created_at FROM assessment_tests ORDER BY created_at DESC LIMIT 300").fetchall()
+
+@app.post("/v1/tests", status_code=201)
+def create_test(payload: AssessmentTestInput, session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
+    with database.connection() as conn:
+        teacher_id=teacher_for(session["profile"],conn) if session["profile"]["role"]=="teacher" else None
+        if teacher_id and payload.group_id:
+            if not conn.execute("SELECT 1 FROM study_groups WHERE id=%s AND teacher_id=%s AND is_active=TRUE",(payload.group_id,teacher_id)).fetchone():
+                raise HTTPException(status_code=403,detail="Group is not assigned to you")
+        return conn.execute("""INSERT INTO assessment_tests(title,subject,group_id,teacher_id,duration_minutes,questions)
+            VALUES(%s,%s,%s,%s,%s,%s::jsonb)
+            RETURNING id,title,subject,group_id,teacher_id,duration_minutes,questions,anchor_calibrated,created_at""",
+            (payload.title.strip(),payload.subject,payload.group_id,teacher_id,payload.duration_minutes,__import__("json").dumps(payload.questions))).fetchone()
+
+@app.post("/v1/test-attempts", status_code=201)
+def submit_test_attempt(payload: TestAttemptInput, session=Depends(current_user), database=Depends(db_pool)):
+    profile=profile_for(session,database)
+    with database.connection() as conn:
+        if profile["role"]=="student":
+            student=conn.execute("SELECT id FROM students WHERE user_id=%s",(profile["id"],)).fetchone()
+            if not student or student["id"] != payload.student_id:
+                raise HTTPException(status_code=403,detail="Attempt student does not match account")
+        elif profile["role"]=="parent":
+            can_access_student(conn,profile,payload.student_id)
+        elif profile["role"]=="teacher":
+            if not payload.group_id:
+                raise HTTPException(status_code=422,detail="Group is required")
+            teacher_group_check(conn,profile,payload.group_id,payload.student_id)
+        test=conn.execute("SELECT id,group_id FROM assessment_tests WHERE id=%s",(payload.test_id,)).fetchone()
+        if not test: raise HTTPException(status_code=404,detail="Test not found")
+        return conn.execute("""INSERT INTO test_attempts(attempt_key,test_id,student_id,group_id,mode,answers,correct_count,wrong_count,percentage,wrong_questions,uncertain_questions,rasch_theta,rasch_se)
+            VALUES(%s,%s,%s,COALESCE(%s,%s),%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s)
+            ON CONFLICT(attempt_key) DO UPDATE SET answers=EXCLUDED.answers,correct_count=EXCLUDED.correct_count,wrong_count=EXCLUDED.wrong_count,percentage=EXCLUDED.percentage,updated_at=NOW()
+            RETURNING id,attempt_key,test_id,student_id,group_id,mode,answers,correct_count,wrong_count,percentage,wrong_questions,uncertain_questions,rasch_theta,rasch_se,submitted_at""",
+            (payload.attempt_key,payload.test_id,payload.student_id,payload.group_id,test["group_id"],payload.mode,__import__("json").dumps(payload.answers),payload.correct_count,payload.wrong_count,payload.percentage,payload.wrong_questions,payload.uncertain_questions,payload.rasch_theta,payload.rasch_se)).fetchone()
+
+@app.get("/v1/test-attempts")
+def list_test_attempts(student_id: Optional[UUID]=Query(default=None), session=Depends(current_user), database=Depends(db_pool)):
+    profile=profile_for(session,database)
+    with database.connection() as conn:
+        if profile["role"] in ("student","parent"):
+            if student_id is None:
+                if profile["role"]=="student":
+                    own=conn.execute("SELECT id FROM students WHERE user_id=%s",(profile["id"],)).fetchone()
+                    if not own: return []
+                    student_id=own["id"]
+                else:
+                    linked=conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s",(profile["id"],)).fetchall()
+                    ids=[x["student_id"] for x in linked]
+                    if not ids: return []
+                    return conn.execute("SELECT id,test_id,student_id,group_id,mode,answers,correct_count,wrong_count,percentage,wrong_questions,uncertain_questions,rasch_theta,rasch_se,submitted_at FROM test_attempts WHERE student_id=ANY(%s) ORDER BY submitted_at DESC LIMIT 500",(ids,)).fetchall()
+            can_access_student(conn,profile,student_id)
+        elif profile["role"]=="teacher":
+            if student_id: can_access_student(conn,profile,student_id)
+            else:
+                return conn.execute("""SELECT a.id,a.test_id,a.student_id,a.group_id,a.mode,a.answers,a.correct_count,a.wrong_count,a.percentage,a.wrong_questions,a.uncertain_questions,a.rasch_theta,a.rasch_se,a.submitted_at
+                    FROM test_attempts a JOIN teachers t ON t.id=(SELECT teacher_id FROM assessment_tests WHERE id=a.test_id) WHERE t.user_id=%s ORDER BY a.submitted_at DESC LIMIT 500""",(profile["id"],)).fetchall()
+        if student_id:
+            return conn.execute("SELECT id,test_id,student_id,group_id,mode,answers,correct_count,wrong_count,percentage,wrong_questions,uncertain_questions,rasch_theta,rasch_se,submitted_at FROM test_attempts WHERE student_id=%s ORDER BY submitted_at DESC LIMIT 500",(student_id,)).fetchall()
+        return conn.execute("SELECT id,test_id,student_id,group_id,mode,answers,correct_count,wrong_count,percentage,wrong_questions,uncertain_questions,rasch_theta,rasch_se,submitted_at FROM test_attempts ORDER BY submitted_at DESC LIMIT 500").fetchall()
+
+@app.get("/v1/notifications")
+def list_notifications(session=Depends(current_user), database=Depends(db_pool)):
+    profile=profile_for(session,database)
+    with database.connection() as conn:
+        if profile["role"]=="student":
+            student=conn.execute("SELECT id FROM students WHERE user_id=%s",(profile["id"],)).fetchone()
+            if not student: return []
+            return conn.execute("SELECT id,student_id,type,title,message,is_read,sent_telegram,created_at_epoch,created_at FROM notifications WHERE student_id=%s ORDER BY created_at DESC LIMIT 300",(student["id"],)).fetchall()
+        if profile["role"]=="parent":
+            ids=[x["student_id"] for x in conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s",(profile["id"],)).fetchall()]
+            if not ids: return []
+            return conn.execute("SELECT id,student_id,type,title,message,is_read,sent_telegram,created_at_epoch,created_at FROM notifications WHERE student_id=ANY(%s) ORDER BY created_at DESC LIMIT 300",(ids,)).fetchall()
+        if profile["role"]=="teacher":
+            return conn.execute("""SELECT n.id,n.student_id,n.type,n.title,n.message,n.is_read,n.sent_telegram,n.created_at_epoch,n.created_at
+                FROM notifications n JOIN students s ON s.id=n.student_id JOIN enrollments e ON e.student_id=s.id
+                JOIN study_groups g ON g.id=e.group_id JOIN teachers t ON t.id=g.teacher_id
+                WHERE t.user_id=%s ORDER BY n.created_at DESC LIMIT 300""",(profile["id"],)).fetchall()
+        return conn.execute("SELECT id,student_id,type,title,message,is_read,sent_telegram,created_at_epoch,created_at FROM notifications ORDER BY created_at DESC LIMIT 300").fetchall()
+
+@app.post("/v1/notifications", status_code=201)
+def create_notification(payload: NotificationInput, session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
+    profile=session["profile"]
+    with database.connection() as conn:
+        if payload.student_id:
+            if profile["role"]=="teacher":
+                group=conn.execute("""SELECT g.id FROM study_groups g JOIN enrollments e ON e.group_id=g.id
+                    JOIN teachers t ON t.id=g.teacher_id WHERE e.student_id=%s AND t.user_id=%s AND e.status='active' LIMIT 1""",(payload.student_id,profile["id"])).fetchone()
+                if not group: raise HTTPException(status_code=403,detail="Student is not assigned to you")
+            elif not conn.execute("SELECT id FROM students WHERE id=%s",(payload.student_id,)).fetchone():
+                raise HTTPException(status_code=404,detail="Student not found")
+        return conn.execute("""INSERT INTO notifications(student_id,type,title,message,created_at_epoch)
+            VALUES(%s,%s,%s,%s,%s) RETURNING id,student_id,type,title,message,is_read,sent_telegram,created_at_epoch,created_at""",
+            (payload.student_id,payload.type,payload.title.strip(),payload.message.strip(),int(datetime.now(timezone.utc).timestamp()))).fetchone()
+
+@app.post("/v1/notifications/{notification_id}/read")
+def mark_notification_read(notification_id: UUID, session=Depends(current_user), database=Depends(db_pool)):
+    profile=profile_for(session,database)
+    with database.connection() as conn:
+        row=conn.execute("SELECT id,student_id FROM notifications WHERE id=%s",(notification_id,)).fetchone()
+        if not row: raise HTTPException(status_code=404,detail="Notification not found")
+        if profile["role"] in ("student","parent"):
+            if not row["student_id"]: raise HTTPException(status_code=403,detail="Access denied")
+            can_access_student(conn,profile,row["student_id"])
+        conn.execute("UPDATE notifications SET is_read=TRUE,updated_at=NOW() WHERE id=%s",(notification_id,))
+    return {"updated": True}
