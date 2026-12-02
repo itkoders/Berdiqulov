@@ -205,26 +205,33 @@ class CenterRepository(
                 // into Firestore so legacy subcollection writes can be authorized safely.
                 // Do not overwrite an existing center document or its data.
                 val mirrorRef = centerDoc(centerId)
-                val mirrorSnapshot = mirrorRef.get().await()
-                if (!mirrorSnapshot.exists()) {
-                    val testWeight = neonCenter.optInt("test_weight", 50).coerceIn(0, 100)
-                    val attendanceWeight = neonCenter.optInt("attendance_weight", 25).coerceIn(0, 100)
-                    val homeworkWeight = (100 - testWeight - attendanceWeight).coerceIn(0, 100)
-                    mirrorRef.set(
-                        mapOf(
-                            "ownerUid" to centerOwnerUid,
-                            "name" to neonCenter.optString("name", "Ta'lim Nazorati Markazi").ifBlank { "Ta'lim Nazorati Markazi" },
-                            "memberUids" to centerMembers,
-                            "adminUids" to authorizedAdminUids,
-                            "testWeight" to testWeight.toLong(),
-                            "attendanceWeight" to attendanceWeight.toLong(),
-                            "homeworkWeight" to homeworkWeight.toLong(),
-                            "parentPortalEnabled" to neonCenter.optBoolean("parent_portal_enabled", true),
-                            "version" to 1L,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
+                val testWeight = neonCenter.optInt("test_weight", 50).coerceIn(0, 100)
+                val attendanceWeight = neonCenter.optInt("attendance_weight", 25).coerceIn(0, 100)
+                val homeworkWeight = (100 - testWeight - attendanceWeight).coerceIn(0, 100)
+                val mirrorPayload = mapOf(
+                    "ownerUid" to centerOwnerUid,
+                    "name" to neonCenter.optString("name", "Ta'lim Nazorati Markazi").ifBlank { "Ta'lim Nazorati Markazi" },
+                    "memberUids" to centerMembers,
+                    "adminUids" to authorizedAdminUids,
+                    "testWeight" to testWeight.toLong(),
+                    "attendanceWeight" to attendanceWeight.toLong(),
+                    "homeworkWeight" to homeworkWeight.toLong(),
+                    "parentPortalEnabled" to neonCenter.optBoolean("parent_portal_enabled", true),
+                    "version" to 1L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                // A read of a missing center is denied by current Firestore rules.
+                // Try the authorized owner write first; if it already exists, verify access by reading it.
+                try {
+                    mirrorRef.set(mirrorPayload).await()
+                } catch (writeError: Exception) {
+                    val existingMirror = try {
+                        mirrorRef.get().await()
+                    } catch (_: Exception) {
+                        throw writeError
+                    }
+                    if (!existingMirror.exists()) throw writeError
                 }
                 val neonProfile = UserProfile(
                     id = neonCenter.optString("user_id"),
