@@ -836,6 +836,8 @@ def list_tests(session=Depends(current_user), database=Depends(db_pool)):
 def create_test(payload: TestInput, session=Depends(require_roles("admin","teacher")), database=Depends(db_pool)):
     profile = center_profile(session, database)
     with database.connection() as conn:
+        if not conn.execute("SELECT 1 FROM study_groups WHERE id=%s AND center_id=%s", (payload.group_id, profile["center_id"])).fetchone():
+            raise HTTPException(status_code=404, detail="Guruh topilmadi")
         if profile["role"] == "teacher":
             teacher_id = teacher_for(profile, conn)
             if not conn.execute("SELECT 1 FROM study_groups WHERE id=%s AND teacher_id=%s AND center_id=%s",(payload.group_id,teacher_id,profile["center_id"])).fetchone():
@@ -874,13 +876,25 @@ def create_test_attempt(payload: AttemptInput, session=Depends(require_roles("st
             if not st or st["id"] != payload.student_id: raise HTTPException(status_code=403,detail="Ruxsat yo'q")
         elif profile["role"] == "teacher":
             teacher_group_check(conn,profile,payload.group_id,payload.student_id)
-        if not conn.execute("SELECT 1 FROM assessment_tests WHERE id=%s AND center_id=%s",(payload.test_id,profile["center_id"])).fetchone():
+        else:
+            can_access_student(conn, profile, payload.student_id)
+            if not conn.execute("SELECT 1 FROM study_groups WHERE id=%s AND center_id=%s",(payload.group_id,profile["center_id"])).fetchone():
+                raise HTTPException(status_code=404,detail="Guruh topilmadi")
+        if not conn.execute("SELECT 1 FROM assessment_tests WHERE id=%s AND group_id=%s AND center_id=%s",(payload.test_id,payload.group_id,profile["center_id"])).fetchone():
             raise HTTPException(status_code=404,detail="Test topilmadi")
-        return conn.execute("""INSERT INTO test_attempts(attempt_key,test_id,student_id,group_id,mode,answers,correct_count,wrong_count,percentage,wrong_questions,uncertain_questions,rasch_theta,rasch_se,submitted_at,center_id)
+        row = conn.execute("""INSERT INTO test_attempts(attempt_key,test_id,student_id,group_id,mode,answers,correct_count,wrong_count,percentage,wrong_questions,uncertain_questions,rasch_theta,rasch_se,submitted_at,center_id)
             VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,NOW(),%s)
             ON CONFLICT(attempt_key) DO NOTHING
             RETURNING id,attempt_key,test_id,student_id,group_id,mode,answers,correct_count,wrong_count,percentage,wrong_questions,uncertain_questions,rasch_theta,rasch_se,submitted_at,created_at""",
             (payload.attempt_key,payload.test_id,payload.student_id,payload.group_id,payload.mode,__import__("json").dumps(payload.answers),payload.correct_count,payload.wrong_count,payload.percentage,payload.wrong_questions,payload.uncertain_questions,payload.rasch_theta,payload.rasch_se,profile["center_id"])).fetchone()
+        if row:
+            return row
+        existing = conn.execute("SELECT id,attempt_key,test_id,student_id,group_id,mode,answers,correct_count,wrong_count,percentage,wrong_questions,uncertain_questions,rasch_theta,rasch_se,submitted_at,created_at FROM test_attempts WHERE attempt_key=%s AND center_id=%s", (payload.attempt_key,profile["center_id"])).fetchone()
+        if not existing:
+            raise HTTPException(status_code=409, detail="Urinish kaliti boshqa markazda ishlatilgan")
+        if existing["student_id"] != payload.student_id or existing["test_id"] != payload.test_id:
+            raise HTTPException(status_code=409, detail="Urinish kaliti avval boshqa topshiriqda ishlatilgan")
+        return existing
 
 @app.get("/v1/notifications")
 def list_notifications(session=Depends(current_user), database=Depends(db_pool)):
