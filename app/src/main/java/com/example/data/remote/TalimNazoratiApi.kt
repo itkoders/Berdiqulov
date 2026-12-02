@@ -21,7 +21,8 @@ import java.util.concurrent.TimeUnit
  */
 class TalimNazoratiApi(
     private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
-    private val client: OkHttpClient = defaultClient
+    private val client: OkHttpClient = defaultClient,
+    private val localAccessToken: (() -> String?)? = null
 ) {
     companion object {
         private const val BASE_URL = "https://talim-nazorati-api-sjj5.onrender.com"
@@ -156,10 +157,15 @@ class TalimNazoratiApi(
         path: String,
         payload: JSONObject? = null
     ): String = withContext(Dispatchers.IO) {
-        val firebaseUser = auth.currentUser
-            ?: throw IllegalStateException("Avval Google hisobingiz orqali tizimga kiring.")
-        val token = firebaseUser.getIdToken(false).await().token
-            ?: throw IllegalStateException("Firebase kirish tokenini olish imkoni bo'lmadi.")
+        // Prefer the Neon API's local JWT when a local username/password session is supplied.
+        // Keep Firebase ID-token auth as a backward-compatible fallback for existing installs.
+        val localToken = localAccessToken?.invoke()?.takeIf { it.isNotBlank() }
+        val token = localToken ?: run {
+            val firebaseUser = auth.currentUser
+                ?: throw IllegalStateException("Avval login va parol orqali tizimga kiring.")
+            firebaseUser.getIdToken(false).await().token
+                ?: throw IllegalStateException("Kirish tokenini olish imkoni bo'lmadi.")
+        }
 
         val builder = Request.Builder()
             .url(BASE_URL + path)
