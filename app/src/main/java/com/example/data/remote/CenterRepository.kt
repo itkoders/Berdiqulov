@@ -1640,13 +1640,16 @@ class CenterRepository(
             val firestoreError = generateSequence<Throwable>(e) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
                 .firstOrNull()
+            val rootMessage = generateSequence<Throwable>(e) { it.cause }
+                .firstOrNull { it.message?.isNotBlank() == true }?.message.orEmpty()
             val msg = when {
                 firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ->
-                    "Login yoki kirish kodi noto'g'ri yoxud kabinet o'chirilgan."
+                    "Firebase ruxsat bermadi (PERMISSION_DENIED). Login/kod va Firestore qoidalarini tekshirish kerak."
                 firestoreError?.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
-                    e.message.orEmpty().contains("client is offline", ignoreCase = true) ->
-                    "Firestore serveriga ulanib bo'lmadi. Internetni tekshirib, bir necha soniyadan keyin qayta urinib ko'ring."
-                else -> e.localizedMessage ?: "Kabinetga kirishda xatolik yuz berdi."
+                    rootMessage.contains("client is offline", ignoreCase = true) ->
+                    "Firestore tarmoq xatosi (" + (firestoreError?.code?.name ?: "UNAVAILABLE") + "). Telefon interneti bor, ammo Firebase serveriga ulanish amalga oshmadi. Tafsilot: " + rootMessage.take(180)
+                else ->
+                    "Firestore xatosi (" + (firestoreError?.code?.name ?: "UNKNOWN") + "): " + rootMessage.take(180).ifBlank { "Kabinetga kirishda xatolik yuz berdi." }
             }
             Result.failure(IllegalStateException(msg, e))
         }
