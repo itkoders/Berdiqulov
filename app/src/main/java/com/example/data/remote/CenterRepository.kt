@@ -1707,7 +1707,7 @@ class CenterRepository(
             AttendanceStatus.KELDI -> "present"
             AttendanceStatus.KELMADI -> "absent"
             AttendanceStatus.KECHIKDI -> "late"
-            else -> "excused"
+            AttendanceStatus.SABABLI -> "excused"
         }, note)
         Result.success(Unit)
     } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
