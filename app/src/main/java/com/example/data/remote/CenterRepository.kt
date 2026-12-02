@@ -1089,6 +1089,14 @@ class CenterRepository(
             val newPortalRef = db.collection("adminPortals").document(newKey)
             val existingSnap = try { newPortalRef.get().await() } catch (_: Exception) { null }
             if (existingSnap != null && existingSnap.exists()) {
+                val existingCenterId = existingSnap.getString("centerId").orEmpty()
+                val existingOwnerUid = existingSnap.getString("ownerUid").orEmpty()
+                // A code already assigned to another center must never be reassigned.
+                if (existingCenterId != center.id || existingOwnerUid != center.ownerUid) {
+                    return Result.failure(
+                        IllegalArgumentException("Bu Admin kodi boshqa markazga biriktirilgan. Boshqa kod tanlang.")
+                    )
+                }
                 newPortalRef.update(
                     mapOf(
                         "memberUids" to nextMembers,
