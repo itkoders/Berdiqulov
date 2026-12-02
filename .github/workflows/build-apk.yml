@@ -3,7 +3,7 @@ name: Build Android APK
 # Rebuild on main updates and allow manual runs.
 on:
   push:
-    branches: [main]
+    branches: [main, neon-full-migration]
   workflow_dispatch:
 
 permissions:
