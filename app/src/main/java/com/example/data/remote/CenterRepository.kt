@@ -106,21 +106,30 @@ class CenterRepository(
      */
     private suspend fun getOnlineDocument(path: String): DocumentSnapshot {
         var lastError: Exception? = null
-        repeat(3) { attempt ->
+        // Wait for Firestore's transport to reconnect; a successful enableNetwork()
+        // only switches the SDK online flag and does not mean the socket is ready.
+        repeat(4) { attempt ->
             try {
                 db.enableNetwork().await()
-                if (attempt > 0) delay(400L * attempt)
+                delay(1_200L + (attempt * 1_500L))
                 return db.document(path).get(Source.SERVER).await()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 lastError = e
-                val firestoreError = generateSequence<Throwable>(e) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                val isOffline = firestoreError?.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
-                    e.message.orEmpty().contains("client is offline", ignoreCase = true)
-                if (!isOffline || attempt == 2) throw e
+                val causes = generateSequence<Throwable>(e) { it.cause }.toList()
+                val firestoreError = causes.filterIsInstance<FirebaseFirestoreException>().firstOrNull()
+                val offlineMessage = causes.any {
+                    it.message.orEmpty().contains("client is offline", ignoreCase = true) ||
+                        it.message.orEmpty().contains("unable to resolve host", ignoreCase = true) ||
+                        it.message.orEmpty().contains("network is unreachable", ignoreCase = true)
+                }
+                val isTransient = firestoreError?.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                    firestoreError?.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ||
+                    offlineMessage
+                if (!isTransient || attempt == 3) throw e
+                runCatching { db.terminate().await() }
+                // Re-enable on the next pass after the SDK has restarted its transport.
             }
         }
         throw lastError ?: IllegalStateException("Firestore serveriga ulanib bo'lmadi.")
