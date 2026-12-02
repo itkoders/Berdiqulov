@@ -238,6 +238,15 @@ class TalimNazoratiApi(
         return JSONObject(request("POST","/v1/test-attempts",body))
     }
 
+
+    suspend fun createPayment(studentId: String, amount: Double, paymentDate: String, periodMonth: String,
+        method: String, status: String, note: String): JSONObject {
+        val body=JSONObject().put("student_id",studentId).put("amount",amount)
+            .put("payment_date",paymentDate).put("period_month",periodMonth)
+            .put("method",method).put("status",status).put("note",note)
+        return JSONObject(request("POST","/v1/admin/payments",body))
+    }
+
     suspend fun listNotifications(): JSONArray = JSONArray(request("GET","/v1/notifications"))
 
     suspend fun createNotification(studentId: String, type: String, title: String, message: String, sentTelegram: Boolean): JSONObject {
