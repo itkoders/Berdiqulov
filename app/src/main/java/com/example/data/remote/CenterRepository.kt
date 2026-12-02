@@ -127,7 +127,8 @@ class CenterRepository(
                     if (toLog != null && auth.currentUser?.uid == uid) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
-                    throw error
+                    // Keep the initial dashboard usable while this collection is migrated to Neon.
+                    emit(emptyList())
                 }
         )
     }
@@ -143,6 +144,42 @@ class CenterRepository(
         val isAdminEmail = auth.currentUser?.isEmailVerified == true && email.equals("itkoders@gmail.com", ignoreCase = true)
 
         return try {
+            // Prefer the Neon-backed profile and center for accounts created through the new Admin flow.
+            // Existing teacher/parent sessions can still use the legacy Firestore path until migrated.
+            val neonCenter = try { api.getMyCenter() } catch (_: Exception) { null }
+            if (neonCenter != null && neonCenter.optString("id").isNotBlank()) {
+                val adminUids = neonCenter.optJSONArray("admin_uids")?.let { array ->
+                    (0 until array.length()).mapNotNull { index ->
+                        array.optString(index).takeIf { it.isNotBlank() && it != "null" }
+                    }
+                }.orEmpty()
+                val centerId = neonCenter.optString("id")
+                val neonProfile = UserProfile(
+                    id = neonCenter.optString("user_id"),
+                    userId = neonCenter.optString("firebase_uid", uid),
+                    email = neonCenter.optString("email", email),
+                    displayName = neonCenter.optString("full_name", displayName),
+                    role = neonCenter.optString("role", "admin").uppercase(),
+                    centerId = centerId,
+                    subject = "Umumiy",
+                    active = neonCenter.optBoolean("is_active", true)
+                )
+                val neonTutoringCenter = TutoringCenter(
+                    id = centerId,
+                    ownerUid = neonCenter.optString("owner_uid", uid),
+                    name = neonCenter.optString("name", "Ta'lim Nazorati Markazi"),
+                    memberUids = adminUids,
+                    adminUids = adminUids,
+                    adminCodeHash = neonCenter.optString("admin_code_hash"),
+                    lastAdminKey = neonCenter.optString("admin_code_hash"),
+                    testWeight = neonCenter.optLong("test_weight", 50L),
+                    attendanceWeight = neonCenter.optLong("attendance_weight", 25L),
+                    homeworkWeight = neonCenter.optLong("homework_weight", 25L),
+                    parentPortalEnabled = neonCenter.optBoolean("parent_portal_enabled", true)
+                )
+                return Result.success(neonProfile to neonTutoringCenter)
+            }
+
             val userRef = db.collection("users").document(uid)
             val userSnap = userRef.get().await()
             var profile = userSnap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -277,17 +314,36 @@ class CenterRepository(
             emit(null)
             return@flow
         }
-        emitAll(
-            centerDoc(centerId).snapshots()
-                .map { it.toObject(TutoringCenter::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-                .catch { error ->
-                    val fsError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (fsError == null && error is CancellationException) throw error
-                    throw error
-                }
-        )
+        // Center settings are read from Neon; no Firestore document is required for the Admin flow.
+        try {
+            val json = api.getMyCenter()
+            if (json.optString("id") == centerId) {
+                val adminUids = json.optJSONArray("admin_uids")?.let { array ->
+                    (0 until array.length()).mapNotNull { index ->
+                        array.optString(index).takeIf { it.isNotBlank() && it != "null" }
+                    }
+                }.orEmpty()
+                emit(
+                    TutoringCenter(
+                        id = centerId,
+                        ownerUid = json.optString("owner_uid", uid),
+                        name = json.optString("name", "Ta'lim Nazorati Markazi"),
+                        memberUids = adminUids,
+                        adminUids = adminUids,
+                        adminCodeHash = json.optString("admin_code_hash"),
+                        lastAdminKey = json.optString("admin_code_hash"),
+                        testWeight = json.optLong("test_weight", 50L),
+                        attendanceWeight = json.optLong("attendance_weight", 25L),
+                        homeworkWeight = json.optLong("homework_weight", 25L),
+                        parentPortalEnabled = json.optBoolean("parent_portal_enabled", true)
+                    )
+                )
+            } else {
+                emit(null)
+            }
+        } catch (_: Exception) {
+            emit(null)
+        }
     }
 
     fun observeTeachers(centerId: String, uid: String): Flow<List<TeacherRecord>> =
