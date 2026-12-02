@@ -93,12 +93,12 @@ def profile_for(claims, database):
     with database.connection() as conn:
         if claims.get("auth_type") == "local":
             row = conn.execute(
-                "SELECT id, firebase_uid, full_name, phone, email, role, is_active FROM app_users WHERE id=%s",
+                "SELECT id, firebase_uid, full_name, phone, email, role, is_active, center_id FROM app_users WHERE id=%s",
                 (claims["sub"],),
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT id, firebase_uid, full_name, phone, email, role, is_active FROM app_users WHERE firebase_uid=%s",
+                "SELECT id, firebase_uid, full_name, phone, email, role, is_active, center_id FROM app_users WHERE firebase_uid=%s",
                 (claims["sub"],),
             ).fetchone()
     if not row or not row["is_active"]:
