@@ -4,6 +4,9 @@ from typing import Optional
 from uuid import UUID
 
 import jwt
+import secrets
+from datetime import datetime, timedelta, timezone
+from pwdlib import PasswordHash
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWKClient
@@ -17,6 +20,7 @@ ADMIN_EMAILS = {x.strip().lower() for x in os.getenv("ADMIN_EMAILS", "").split("
 JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
 jwks = PyJWKClient(JWKS_URL, cache_keys=True)
 pool: Optional[ConnectionPool] = None
+password_hasher = PasswordHash.recommended()
 bearer = HTTPBearer(auto_error=False)
 
 @asynccontextmanager
@@ -37,7 +41,20 @@ def db_pool() -> ConnectionPool:
 
 def current_user(credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer)):
     if not credentials or credentials.scheme.lower() != "bearer":
-        raise HTTPException(status_code=401, detail="Firebase ID token required")
+        raise HTTPException(status_code=401, detail="Bearer token required")
+    token = credentials.credentials
+    local_secret = os.getenv("AUTH_JWT_SECRET", "")
+    if local_secret:
+        try:
+            local_claims = jwt.decode(
+                token, local_secret, algorithms=["HS256"],
+                issuer="talim-nazorati-api", audience="talim-nazorati-app",
+                options={"require": ["exp", "iat", "sub", "jti"]},
+            )
+            if local_claims.get("auth_type") == "local":
+                return local_claims
+        except jwt.InvalidTokenError:
+            pass
     try:
         key = jwks.get_signing_key_from_jwt(credentials.credentials).key
         claims = jwt.decode(
@@ -54,10 +71,16 @@ def current_user(credentials: Optional[HTTPAuthorizationCredentials] = Depends(b
 
 def profile_for(claims, database):
     with database.connection() as conn:
-        row = conn.execute(
-            "SELECT id, firebase_uid, full_name, phone, email, role, is_active FROM app_users WHERE firebase_uid=%s",
-            (claims["sub"],),
-        ).fetchone()
+        if claims.get("auth_type") == "local":
+            row = conn.execute(
+                "SELECT id, firebase_uid, full_name, phone, email, role, is_active FROM app_users WHERE id=%s",
+                (claims["sub"],),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT id, firebase_uid, full_name, phone, email, role, is_active FROM app_users WHERE firebase_uid=%s",
+                (claims["sub"],),
+            ).fetchone()
     if not row or not row["is_active"]:
         raise HTTPException(status_code=403, detail="Profile is not active")
     return row
@@ -111,6 +134,75 @@ def teacher_group_check(conn, profile, group_id: UUID, student_id: UUID):
     if not row:
         raise HTTPException(status_code=403, detail="Student is not enrolled in your active group")
     return teacher_id
+
+
+class LocalLoginInput(BaseModel):
+    username: str = Field(min_length=3, max_length=80, pattern=r"^[A-Za-z0-9_.-]+$")
+    password: str = Field(min_length=8, max_length=128)
+
+
+class AdminBootstrapInput(BaseModel):
+    setup_key: str = Field(min_length=24, max_length=256)
+    username: str = Field(min_length=3, max_length=80, pattern=r"^[A-Za-z0-9_.-]+$")
+    password: str = Field(min_length=12, max_length=128)
+    full_name: str = Field(min_length=2, max_length=160)
+    email: Optional[str] = Field(default=None, max_length=254)
+
+
+def issue_local_token(user_id: str, role: str) -> str:
+    secret = os.getenv("AUTH_JWT_SECRET", "")
+    if len(secret) < 32:
+        raise HTTPException(status_code=503, detail="Local authentication is not configured")
+    now = datetime.now(timezone.utc)
+    return jwt.encode(
+        {
+            "sub": user_id, "role": role, "auth_type": "local",
+            "iss": "talim-nazorati-api", "aud": "talim-nazorati-app",
+            "iat": now, "exp": now + timedelta(hours=12),
+            "jti": secrets.token_urlsafe(18),
+        },
+        secret, algorithm="HS256",
+    )
+
+
+@app.post("/v1/auth/bootstrap-admin", status_code=201)
+def bootstrap_admin(payload: AdminBootstrapInput, database=Depends(db_pool)):
+    expected = os.getenv("ADMIN_SETUP_KEY", "")
+    if len(expected) < 24 or not secrets.compare_digest(payload.setup_key, expected):
+        raise HTTPException(status_code=403, detail="Setup kaliti noto'g'ri")
+    with database.connection() as conn:
+        if conn.execute("SELECT 1 FROM app_users WHERE role='admin' LIMIT 1").fetchone():
+            raise HTTPException(status_code=409, detail="Administrator allaqachon yaratilgan")
+        user_id = conn.execute("SELECT gen_random_uuid() AS id").fetchone()["id"]
+        user = conn.execute(
+            """INSERT INTO app_users(firebase_uid,full_name,email,role)
+               VALUES(%s,%s,%s,'admin')
+               RETURNING id,firebase_uid,full_name,email,role,is_active""",
+            ("local:" + str(user_id), payload.full_name.strip(), (payload.email or "").strip().lower() or None),
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO auth_credentials(user_id,username,password_hash) VALUES(%s,%s,%s)",
+            (user["id"], payload.username.strip().lower(), password_hasher.hash(payload.password)),
+        )
+    return {"created": True, "profile": user}
+
+
+@app.post("/v1/auth/login")
+def local_login(payload: LocalLoginInput, database=Depends(db_pool)):
+    username = payload.username.strip().lower()
+    with database.connection() as conn:
+        row = conn.execute(
+            """SELECT u.id,u.firebase_uid,u.full_name,u.phone,u.email,u.role,u.is_active,c.password_hash
+               FROM auth_credentials c JOIN app_users u ON u.id=c.user_id
+               WHERE lower(c.username)=lower(%s)""",
+            (username,),
+        ).fetchone()
+        if not row or not row["is_active"] or not password_hasher.verify(payload.password, row["password_hash"]):
+            raise HTTPException(status_code=401, detail="Login yoki parol noto'g'ri")
+        conn.execute("UPDATE auth_credentials SET last_login_at=NOW(),updated_at=NOW() WHERE user_id=%s", (row["id"],))
+    profile = {k: row[k] for k in ("id","firebase_uid","full_name","phone","email","role","is_active")}
+    return {"access_token": issue_local_token(str(row["id"]), row["role"]), "token_type": "bearer", "expires_in": 43200, "profile": profile}
+
 
 class ProfileInput(BaseModel):
     full_name: str = Field(min_length=2, max_length=160)
@@ -170,10 +262,16 @@ def health(database=Depends(db_pool)):
 @app.get("/v1/me")
 def get_me(session=Depends(current_user), database=Depends(db_pool)):
     with database.connection() as conn:
-        row = conn.execute(
-            "SELECT id, firebase_uid, full_name, phone, email, role, is_active, created_at FROM app_users WHERE firebase_uid=%s",
-            (session["sub"],),
-        ).fetchone()
+        if session.get("auth_type") == "local":
+            row = conn.execute(
+                "SELECT id, firebase_uid, full_name, phone, email, role, is_active, created_at FROM app_users WHERE id=%s",
+                (session["sub"],),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT id, firebase_uid, full_name, phone, email, role, is_active, created_at FROM app_users WHERE firebase_uid=%s",
+                (session["sub"],),
+            ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Profile not registered")
     return row
