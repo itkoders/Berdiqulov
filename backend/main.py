@@ -959,3 +959,23 @@ def create_notification(payload: NotificationInput, session=Depends(require_role
             VALUES(%s,%s,%s,%s,FALSE,%s,%s,%s)
             RETURNING id,student_id,type,title,message,is_read,sent_telegram,created_at_epoch,created_at""",
             (payload.student_id,payload.type,payload.title,payload.message,payload.sent_telegram,int(datetime.now(timezone.utc).timestamp()),profile["center_id"])).fetchone()
+
+
+@app.post("/v1/notifications/{notification_id}/read")
+def mark_notification_read(notification_id: UUID, session=Depends(current_user), database=Depends(db_pool)):
+    profile = center_profile(session, database)
+    with database.connection() as conn:
+        if profile["role"] == "student":
+            own = conn.execute("SELECT id FROM students WHERE user_id=%s AND center_id=%s", (profile["id"], profile["center_id"])).fetchone()
+            allowed_ids = [own["id"]] if own else []
+        elif profile["role"] == "parent":
+            allowed_ids = [r["student_id"] for r in conn.execute("SELECT student_id FROM parent_student_links WHERE parent_user_id=%s AND center_id=%s", (profile["id"], profile["center_id"])).fetchall()]
+        else:
+            allowed_ids = None
+        if allowed_ids is not None:
+            row = conn.execute("UPDATE notifications SET is_read=TRUE,updated_at=NOW() WHERE id=%s AND center_id=%s AND student_id=ANY(%s) RETURNING id,is_read", (notification_id,profile["center_id"],allowed_ids)).fetchone()
+        else:
+            row = conn.execute("UPDATE notifications SET is_read=TRUE,updated_at=NOW() WHERE id=%s AND center_id=%s RETURNING id,is_read", (notification_id,profile["center_id"])).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Bildirishnoma topilmadi")
+    return row
