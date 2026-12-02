@@ -578,7 +578,7 @@ def list_teachers(session=Depends(require_roles("admin")), database=Depends(db_p
         return conn.execute(
             """SELECT t.id,t.user_id,t.bio,t.phone,t.subject,t.can_manage_students,
                       t.can_manage_tests,t.can_manage_payments,t.salary_percent,
-                      u.full_name,u.phone AS user_phone,u.email,u.is_active
+                      u.full_name,u.phone AS user_phone,u.email,u.firebase_uid,u.is_active
                FROM teachers t JOIN app_users u ON u.id=t.user_id
                WHERE t.center_id=%s AND u.center_id=%s ORDER BY u.full_name""",
             (center_id, center_id)
