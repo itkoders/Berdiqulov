@@ -330,9 +330,11 @@ service cloud.firestore {
 
       allow create: if isSignedIn() &&
                        isValidId(centerId) &&
-                       centerId == request.auth.uid &&
                        incoming().ownerUid == request.auth.uid &&
-                       incoming().keys().hasAll(['ownerUid', 'name', 'memberUids', 'testWeight', 'attendanceWeight', 'homeworkWeight', 'parentPortalEnabled', 'version', 'createdAt', 'updatedAt']) &&
+                       ('adminUids' in incoming()) &&
+                       incoming().adminUids is list &&
+                       request.auth.uid in incoming().adminUids &&
+                       incoming().keys().hasAll(['ownerUid', 'name', 'memberUids', 'adminUids', 'testWeight', 'attendanceWeight', 'homeworkWeight', 'parentPortalEnabled', 'version', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['ownerUid', 'name', 'memberUids', 'adminUids', 'adminCodeHash', 'lastAdminKey', 'testWeight', 'attendanceWeight', 'homeworkWeight', 'parentPortalEnabled', 'lastInviteKey', 'version', 'createdAt', 'updatedAt']) &&
                        isValidCenter(incoming());
 
