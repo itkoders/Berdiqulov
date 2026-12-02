@@ -114,6 +114,7 @@ class PreferencesStore(private val context: Context) {
     private val keyThemeMode = stringPreferencesKey("app_theme_mode")
     private val keyPortalKey = stringPreferencesKey("active_portal_key")
     private val keyPortalLogin = stringPreferencesKey("active_portal_login")
+    private val keyNeonAccessToken = stringPreferencesKey("neon_access_token")
 
     private val keyNotifEnabled = booleanPreferencesKey("notif_master_enabled")
     private val keyNotifPayments = booleanPreferencesKey("notif_payments_enabled")
@@ -145,6 +146,10 @@ class PreferencesStore(private val context: Context) {
             portalKey = prefs[keyPortalKey].orEmpty(),
             portalLogin = prefs[keyPortalLogin].orEmpty()
         )
+    }
+
+    val neonAccessToken: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[keyNeonAccessToken].orEmpty()
     }
 
     val activeAuthSession: Flow<ActiveAuthSession> = context.dataStore.data.map { prefs ->
@@ -187,12 +192,25 @@ class PreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun saveNeonAccessToken(token: String) {
+        context.dataStore.edit { prefs ->
+            prefs[keyNeonAccessToken] = token.trim()
+        }
+    }
+
+    suspend fun clearNeonAccessToken() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(keyNeonAccessToken)
+        }
+    }
+
     suspend fun saveParentPortalSession(portalKey: String, portalLogin: String) {
         context.dataStore.edit { prefs ->
             prefs[keyPortalKey] = portalKey.trim()
             prefs[keyPortalLogin] = portalLogin.trim()
             prefs.remove(keyAuthRole)
             prefs.remove(keyAdminKey)
+            prefs.remove(keyNeonAccessToken)
         }
     }
 
