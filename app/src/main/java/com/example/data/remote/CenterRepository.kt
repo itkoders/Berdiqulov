@@ -953,6 +953,8 @@ class CenterRepository(
         val adminKey = PortalCredentialsGenerator.computeAdminKey(cleanCode)
         val path = "adminPortals/$adminKey"
         return try {
+            // Restore Firestore networking before checking or creating the Admin portal.
+            db.enableNetwork().await()
             val uid = requireUserId()
             val email = auth.currentUser?.email.orEmpty().take(200)
             val displayName = auth.currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "Administrator"
