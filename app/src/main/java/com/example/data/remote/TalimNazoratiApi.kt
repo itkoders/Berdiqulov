@@ -190,6 +190,139 @@ class TalimNazoratiApi(
         return JSONArray(request("GET", path))
     }
 
+    suspend fun listHomework(studentId: String? = null): JSONArray {
+        val path = if (studentId.isNullOrBlank()) "/v1/homework" else "/v1/homework?student_id=$studentId"
+        return JSONArray(request("GET", path))
+    }
+
+    suspend fun saveHomework(
+        studentId: String,
+        groupId: String?,
+        title: String,
+        content: String = "",
+        completionStatus: String = "BAJARILDI",
+        readinessScore: Int = 100,
+        teacherComment: String? = null,
+        assignedDate: String? = null
+    ): JSONObject {
+        require(studentId.isNotBlank() && title.isNotBlank()) { "O'quvchi va vazifa nomini kiriting." }
+        val payload = JSONObject()
+            .put("student_id", studentId)
+            .put("title", title.trim())
+            .put("content", content)
+            .put("completion_status", completionStatus)
+            .put("readiness_score", readinessScore.coerceIn(0, 100))
+        if (!groupId.isNullOrBlank()) payload.put("group_id", groupId)
+        if (!teacherComment.isNullOrBlank()) payload.put("teacher_comment", teacherComment.trim())
+        if (!assignedDate.isNullOrBlank()) payload.put("assigned_date", assignedDate)
+        return JSONObject(request("POST", "/v1/homework", payload))
+    }
+
+    suspend fun listTests(groupId: String? = null): JSONArray {
+        val path = if (groupId.isNullOrBlank()) "/v1/tests" else "/v1/tests?group_id=$groupId"
+        return JSONArray(request("GET", path))
+    }
+
+    suspend fun createTest(
+        title: String,
+        subject: String = "",
+        groupId: String? = null,
+        durationMinutes: Int = 30,
+        questions: JSONArray = JSONArray()
+    ): JSONObject {
+        require(title.isNotBlank()) { "Test nomini kiriting." }
+        val payload = JSONObject()
+            .put("title", title.trim())
+            .put("subject", subject)
+            .put("duration_minutes", durationMinutes.coerceIn(1, 600))
+            .put("questions", questions)
+        if (!groupId.isNullOrBlank()) payload.put("group_id", groupId)
+        return JSONObject(request("POST", "/v1/tests", payload))
+    }
+
+    suspend fun submitTestAttempt(
+        testId: String,
+        studentId: String,
+        groupId: String?,
+        mode: String,
+        answers: JSONArray,
+        correctCount: Int,
+        wrongCount: Int,
+        percentage: Double,
+        wrongQuestions: JSONArray = JSONArray(),
+        uncertainQuestions: JSONArray = JSONArray(),
+        raschTheta: Double = 0.0,
+        raschSe: Double = 0.0,
+        attemptKey: String? = null
+    ): JSONObject {
+        val payload = JSONObject()
+            .put("test_id", testId)
+            .put("student_id", studentId)
+            .put("mode", mode)
+            .put("answers", answers)
+            .put("correct_count", correctCount.coerceAtLeast(0))
+            .put("wrong_count", wrongCount.coerceAtLeast(0))
+            .put("percentage", percentage.coerceIn(0.0, 100.0))
+            .put("wrong_questions", wrongQuestions)
+            .put("uncertain_questions", uncertainQuestions)
+            .put("rasch_theta", raschTheta)
+            .put("rasch_se", raschSe)
+        if (!groupId.isNullOrBlank()) payload.put("group_id", groupId)
+        if (!attemptKey.isNullOrBlank()) payload.put("attempt_key", attemptKey)
+        return JSONObject(request("POST", "/v1/test-attempts", payload))
+    }
+
+    suspend fun listTestAttempts(studentId: String? = null): JSONArray {
+        val path = if (studentId.isNullOrBlank()) "/v1/test-attempts" else "/v1/test-attempts?student_id=$studentId"
+        return JSONArray(request("GET", path))
+    }
+
+    suspend fun listPayments(studentId: String? = null): JSONArray {
+        val path = if (studentId.isNullOrBlank()) "/v1/payments" else "/v1/payments?student_id=$studentId"
+        return JSONArray(request("GET", path))
+    }
+
+    suspend fun addPayment(
+        studentId: String,
+        amount: Double,
+        paymentDate: String? = null,
+        periodMonth: String? = null,
+        method: String? = null,
+        status: String = "paid",
+        note: String? = null
+    ): JSONObject {
+        require(studentId.isNotBlank() && amount > 0) { "O'quvchi va to'lov summasini tekshiring." }
+        val payload = JSONObject()
+            .put("student_id", studentId)
+            .put("amount", amount)
+            .put("status", status)
+        if (!paymentDate.isNullOrBlank()) payload.put("payment_date", paymentDate)
+        if (!periodMonth.isNullOrBlank()) payload.put("period_month", periodMonth)
+        if (!method.isNullOrBlank()) payload.put("method", method)
+        if (!note.isNullOrBlank()) payload.put("note", note)
+        return JSONObject(request("POST", "/v1/admin/payments", payload))
+    }
+
+    suspend fun listNotifications(): JSONArray =
+        JSONArray(request("GET", "/v1/notifications"))
+
+    suspend fun createNotification(
+        type: String,
+        title: String,
+        message: String,
+        studentId: String? = null
+    ): JSONObject {
+        val payload = JSONObject()
+            .put("type", type)
+            .put("title", title.trim())
+            .put("message", message.trim())
+        if (!studentId.isNullOrBlank()) payload.put("student_id", studentId)
+        return JSONObject(request("POST", "/v1/notifications", payload))
+    }
+
+    suspend fun markNotificationRead(notificationId: String): JSONObject =
+        JSONObject(request("POST", "/v1/notifications/$notificationId/read", JSONObject()))
+
     private suspend fun request(
         method: String,
         path: String,
