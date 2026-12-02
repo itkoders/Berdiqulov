@@ -207,15 +207,23 @@ class MainActivity : ComponentActivity() {
 
     private fun checkForAppUpdate() {
         lifecycleScope.launch {
-            val release = fetchLatestAppRelease() ?: return@launch
-            val (newCode, downloadUrl) = release
+            var release: Pair<Long, String>? = null
+            repeat(3) { attempt ->
+                if (release == null) {
+                    release = fetchLatestAppRelease()
+                    if (release == null && attempt < 2) kotlinx.coroutines.delay(2500L * (attempt + 1))
+                }
+            }
+            val (newCode, downloadUrl) = release ?: return@launch
             if (newCode <= installedVersionCode() || newCode <= lastPromptedUpdateCode) return@launch
-            lastPromptedUpdateCode = newCode
             AlertDialog.Builder(this@MainActivity)
                 .setTitle("Yangi versiya mavjud")
-                .setMessage("TA'LIM NAZORATI ilovasining yangi versiyasi chiqdi. Yangilashni yuklab olasizmi? Ma'lumotlaringiz va kabinetingiz saqlanadi.")
+                .setMessage("TA'LIM NAZORATI " + newCode + " versiyasi mavjud. Yangilashni yuklab olasizmi? Yangilash uchun Android tasdig'i talab qilinadi.")
                 .setNegativeButton("Keyinroq", null)
-                .setPositiveButton("Yangilash") { _, _ -> downloadAppUpdate(downloadUrl) }
+                .setPositiveButton("Yangilash") { _, _ ->
+                    lastPromptedUpdateCode = newCode
+                    downloadAppUpdate(downloadUrl)
+                }
                 .show()
         }
     }
