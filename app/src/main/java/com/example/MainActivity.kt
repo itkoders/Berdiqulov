@@ -229,25 +229,25 @@ fun AppContent(
             onVerifyAdminCode = { code, newCenterName ->
                 val result = repository.verifyOrCreateAdminAccess(code, newCenterName)
                 if (result.isSuccess) {
+                    // The verified Firestore admin session is sufficient to open the
+                    // existing admin cabinet. Neon is a secondary profile sync and must
+                    // never block sign-in when the API is unavailable or suspended.
+                    val (centerId, adminKey) = result.getOrThrow()
+                    prefs.saveAdminSession(centerId, adminKey)
+
                     try {
                         val firebaseUser = auth.currentUser
-                            ?: throw IllegalStateException("Google hisob qayta tasdiqlanmadi. Qayta kiring.")
-                        val displayName = firebaseUser.displayName
-                            ?: firebaseUser.email?.substringBefore("@")
-                            ?: "Administrator"
-                        // Keep the existing center-code verification, then provision the
-                        // allowlisted administrator profile in Neon using the Firebase ID token.
-                        TalimNazoratiApi(auth).saveMyProfile(displayName)
-                        val (centerId, adminKey) = result.getOrThrow()
-                        prefs.saveAdminSession(centerId, adminKey)
-                        Result.success(Unit)
-                    } catch (error: Exception) {
-                        Result.failure(
-                            IllegalStateException(
-                                "Markaz kodi tasdiqlandi, ammo Neon profilini saqlashda xatolik: ${error.message ?: "server bilan aloqa yo‘q"}"
-                            )
-                        )
+                        if (firebaseUser != null) {
+                            val displayName = firebaseUser.displayName
+                                ?.takeIf { it.isNotBlank() }
+                                ?: firebaseUser.email?.substringBefore("@")
+                                ?: "Administrator"
+                            TalimNazoratiApi(auth).saveMyProfile(displayName)
+                        }
+                    } catch (_: Exception) {
+                        // Retry profile synchronization on a later authenticated session.
                     }
+                    Result.success(Unit)
                 } else {
                     Result.failure(result.exceptionOrNull() ?: IllegalStateException("Kirish amalga oshmadi"))
                 }
