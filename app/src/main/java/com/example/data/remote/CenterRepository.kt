@@ -184,7 +184,7 @@ class CenterRepository(
             // Prefer the Neon-backed profile and center for accounts created through the new Admin flow.
             // Existing teacher/parent sessions can still use the legacy Firestore path until migrated.
             val neonCenter = try { api.getMyCenter() } catch (_: Exception) { null }
-            if (neonCenter != null && neonCenter.optString("id").isNotBlank()) {
+            if (neonCenter != null && (neonCenter.optString("id").ifBlank { neonCenter.optString("center_id") }).isNotBlank()) {
                 val adminUids = neonCenter.optJSONArray("admin_uids")?.let { array ->
                     (0 until array.length()).mapNotNull { index ->
                         array.optString(index).takeIf { it.isNotBlank() && it != "null" }
@@ -195,7 +195,7 @@ class CenterRepository(
                         array.optString(index).takeIf { it.isNotBlank() && it != "null" }
                     }
                 }.orEmpty()
-                val centerId = neonCenter.optString("id")
+                val centerId = neonCenter.optString("id").ifBlank { neonCenter.optString("center_id") }
                 val centerOwnerUid = neonCenter.optString("owner_uid", uid).ifBlank { uid }
                 val neonRole = neonCenter.optString("role", "admin").uppercase()
                 val authorizedAdminUids = (adminUids + if (neonRole == "ADMIN") listOf(uid) else emptyList())
@@ -206,50 +206,7 @@ class CenterRepository(
                     .filter { it.isNotBlank() }
                     .distinct()
                     .take(50)
-                // The Admin center is created in Neon. Mirror its authorization metadata
-                // into Firestore so legacy subcollection writes can be authorized safely.
-                // Do not overwrite an existing center document or its data.
-                val mirrorRef = centerDoc(centerId)
-                val testWeight = neonCenter.optInt("test_weight", 50).coerceIn(0, 100)
-                val attendanceWeight = neonCenter.optInt("attendance_weight", 25).coerceIn(0, 100)
-                val homeworkWeight = (100 - testWeight - attendanceWeight).coerceIn(0, 100)
-                val mirrorPayload = mapOf(
-                    "ownerUid" to centerOwnerUid,
-                    "name" to neonCenter.optString("name", "Ta'lim Nazorati Markazi").ifBlank { "Ta'lim Nazorati Markazi" },
-                    "memberUids" to centerMembers,
-                    "adminUids" to authorizedAdminUids,
-                    "testWeight" to testWeight.toLong(),
-                    "attendanceWeight" to attendanceWeight.toLong(),
-                    "homeworkWeight" to homeworkWeight.toLong(),
-                    "parentPortalEnabled" to neonCenter.optBoolean("parent_portal_enabled", true),
-                    "version" to 1L,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                // A read of a missing center is denied by current Firestore rules.
-                // Try the authorized owner write first; if it already exists, verify access by reading it.
-                if (neonRole == "ADMIN" || uid in authorizedAdminUids || uid == centerOwnerUid) {
-                    // Only an authorized center administrator may maintain the Firestore
-                    // membership mirror. Teacher sessions must never attempt this write.
-                    try {
-                        mirrorRef.set(mirrorPayload).await()
-                    } catch (writeError: Exception) {
-                        val existingMirror = try {
-                            mirrorRef.get().await()
-                        } catch (_: Exception) {
-                            throw writeError
-                        }
-                        if (!existingMirror.exists()) throw writeError
-                    }
-                } else {
-                    // Teachers only read the mirror; writing the center document is denied
-                    // by Firestore rules and caused PERMISSION_DENIED on cabinet startup.
-                    val existingMirror = mirrorRef.get().await()
-                    if (!existingMirror.exists()) {
-                        throw IllegalStateException("Markaz ruxsat ma'lumotlari hali yaratilmagan. Administrator ilovaga qayta kirib sinxronlashi kerak.")
-                    }
-                }
-                val neonProfile = UserProfile(
+val neonProfile = UserProfile(
                     id = neonCenter.optString("user_id"),
                     userId = neonCenter.optString("firebase_uid", uid),
                     email = neonCenter.optString("email", email),
