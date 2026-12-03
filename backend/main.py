@@ -517,11 +517,21 @@ def get_my_center(session=Depends(current_user), database=Depends(db_pool)):
                 """SELECT DISTINCT member.firebase_uid
                    FROM admin_portals ap
                    JOIN app_users member ON member.id=COALESCE(ap.teacher_user_id,ap.owner_user_id)
-                   WHERE ap.center_id=%s AND member.role='admin' AND member.is_active=TRUE""",
+                   WHERE ap.center_id=%s AND member.role='admin' AND member.is_active=TRUE
+                     AND member.firebase_uid IS NOT NULL""",
                 (row["id"],),
             ).fetchall()
         ]
-    return {**row, "admin_uids": admin_uids, "member_uids": admin_uids}
+        member_uids = [
+            item["firebase_uid"] for item in conn.execute(
+                """SELECT DISTINCT member.firebase_uid
+                   FROM app_users member
+                   WHERE member.center_id=%s AND member.is_active=TRUE
+                     AND member.firebase_uid IS NOT NULL""",
+                (row["id"],),
+            ).fetchall()
+        ]
+    return {**row, "admin_uids": admin_uids, "member_uids": member_uids}
 
 
 @app.get("/v1/students")
