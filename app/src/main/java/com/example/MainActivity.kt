@@ -670,11 +670,14 @@ private fun AuthenticatedAppShell(
     }
 
     fun navigateBottomTab(tab: BottomTab) {
+        // NavHost is rendered only after session data is ready. Ignore taps until
+        // that composition has installed its graph; otherwise getGraph() crashes.
+        if (uiState !is UiState.Success) return
         activeOnlineTest = null
         activePortalPreview = null
         activeStudentDetailId = null
         navController.navigate(tab.route) {
-            popUpTo(navController.graph.findStartDestination().id) {
+            popUpTo(BottomTab.HOME.route) {
                 saveState = true
             }
             launchSingleTop = true
@@ -682,8 +685,10 @@ private fun AuthenticatedAppShell(
         }
     }
 
-    LaunchedEffect(pendingOpenTab) {
-        if (pendingOpenTab == AppNotificationHelper.TAB_MESSAGES) {
+    LaunchedEffect(pendingOpenTab, uiState) {
+        if (uiState is UiState.Success &&
+            pendingOpenTab == AppNotificationHelper.TAB_MESSAGES
+        ) {
             navigateBottomTab(BottomTab.MESSAGES)
             onConsumeOpenTab()
         }
@@ -734,7 +739,7 @@ private fun AuthenticatedAppShell(
                     )
                 },
                 bottomBar = {
-                    if (!useRail && activeOnlineTest == null) {
+                    if (!useRail && activeOnlineTest == null && uiState is UiState.Success && activePortalPreview == null && activeStudentDetailId == null) {
                         NavigationBar(
                             containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                             contentColor = MaterialTheme.colorScheme.onSurface
@@ -773,7 +778,7 @@ private fun AuthenticatedAppShell(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    if (useRail && activeOnlineTest == null) {
+                    if (useRail && activeOnlineTest == null && uiState is UiState.Success && activePortalPreview == null && activeStudentDetailId == null) {
                         NavigationRail(
                             containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
                             contentColor = MaterialTheme.colorScheme.onSurface
