@@ -54,6 +54,54 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Talim Nazorati API", version="1.1.0", lifespan=lifespan)
 
+@app.get("/app/update")
+def get_app_update():
+    """Public metadata for the latest Android APK release."""
+    import json
+    import re
+    import urllib.request
+    import urllib.error
+
+    repo = os.getenv("ANDROID_UPDATE_REPO", "itkoders/Chatgpt").strip()
+    api_url = f"https://api.github.com/repos/{repo}/releases/latest"
+    request = urllib.request.Request(
+        api_url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "Talim-Nazorati-Update-Checker",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=12) as response:
+            release = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise HTTPException(status_code=404, detail="Hali APK relizi chiqarilmagan")
+        raise HTTPException(status_code=502, detail="GitHub reliz ma'lumotini olishda xatolik")
+    except Exception:
+        raise HTTPException(status_code=502, detail="Yangilanish serveriga ulanib bo'lmadi")
+
+    tag = str(release.get("tag_name") or "").lstrip("v")
+    numbers = [int(x) for x in re.findall(r"\\d+", tag)[:3]]
+    while len(numbers) < 3:
+        numbers.append(0)
+    version_code = numbers[0] * 10000 + numbers[1] * 100 + numbers[2]
+    asset = next(
+        (item for item in release.get("assets", [])
+         if item.get("name") == "talim-nazorati.apk"),
+        None,
+    )
+    if not asset:
+        raise HTTPException(status_code=404, detail="Relizda APK fayli topilmadi")
+    return {
+        "latestVersionCode": version_code,
+        "latestVersionName": tag,
+        "downloadUrl": asset.get("browser_download_url"),
+        "releaseNotes": release.get("body") or "Yangi versiya tayyor.",
+    }
+
+
 def db_pool() -> ConnectionPool:
     if pool is None:
         raise HTTPException(status_code=503, detail="Database is not configured")
