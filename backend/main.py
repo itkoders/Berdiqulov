@@ -291,6 +291,46 @@ class PaymentInput(BaseModel):
     status: str = "paid"
     note: Optional[str] = Field(default=None, max_length=500)
 
+class HomeworkInput(BaseModel):
+    student_id: UUID
+    group_id: UUID
+    assigned_date: Optional[str] = None
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(default="", max_length=10000)
+    completion_status: str = Field(default="BAJARILDI", max_length=40)
+    readiness_score: int = Field(default=100, ge=0, le=100)
+    teacher_comment: Optional[str] = Field(default=None, max_length=2000)
+
+class TestInput(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    subject: str = Field(default="", max_length=120)
+    group_id: UUID
+    duration_minutes: int = Field(default=30, ge=1, le=600)
+    questions: list = Field(default_factory=list, max_length=500)
+    anchor_calibrated: bool = False
+
+class AttemptInput(BaseModel):
+    attempt_key: str = Field(min_length=8, max_length=160)
+    test_id: UUID
+    student_id: UUID
+    group_id: UUID
+    mode: str = Field(default="ONLAYN", max_length=40)
+    answers: list = Field(default_factory=list, max_length=500)
+    correct_count: int = Field(default=0, ge=0)
+    wrong_count: int = Field(default=0, ge=0)
+    percentage: float = Field(default=0, ge=0, le=100)
+    wrong_questions: list = Field(default_factory=list, max_length=500)
+    uncertain_questions: list = Field(default_factory=list, max_length=500)
+    rasch_theta: float = 0.0
+    rasch_se: float = Field(default=0, ge=0)
+
+class NotificationInput(BaseModel):
+    student_id: UUID
+    type: str = Field(default="INFO", max_length=40)
+    title: str = Field(min_length=1, max_length=200)
+    message: str = Field(min_length=1, max_length=4000)
+    sent_telegram: bool = False
+
 @app.get("/")
 def root():
     return {"service": "Talim Nazorati API", "status": "ok"}
