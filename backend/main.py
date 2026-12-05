@@ -88,7 +88,7 @@ def get_app_update():
         raise HTTPException(status_code=502, detail="Yangilanish serveriga ulanib bo'lmadi")
 
     tag = str(release.get("tag_name") or "").lstrip("v")
-    numbers = [int(x) for x in re.findall(r"\\d+", tag)[:3]]
+    numbers = [int(x) for x in re.findall(r"\d+", tag)[:3]]
     while len(numbers) < 3:
         numbers.append(0)
     version_code = numbers[0] * 10000 + numbers[1] * 100 + numbers[2]
