@@ -471,7 +471,16 @@ def legacy_sql(payload: LegacySqlInput, credentials=Depends(bearer), database=De
     claims = _legacy_decode_token(credentials)
     sql = payload.query.strip()
     normalized = _legacy_normalize_sql(sql)
-    if normalized not in LEGACY_ALLOWED_SQL:
+    role = claims.get("role")
+    safe_super_admin_broadcast = (
+        role == "super_admin"
+        and (
+            normalized == "select * from centers where status <> 'suspended'"
+            or normalized == "insert into global_announcements (id, title, message, target_plan, created_at_epoch) values ($1::text, $2::text, $3::text, $4::text, $5::bigint)"
+            or normalized == "insert into notification_records ( id, center_id, owner_uid, teacher_uid, member_uids, student_id, student_name, type, title, message, read, sent_telegram, created_at_epoch, version, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, $5::jsonb, $6::text, $7::text, $8::text, $9::text, $10::text, false, $11::boolean, $12::bigint, 1, $12::bigint )"
+        )
+    )
+    if normalized not in LEGACY_ALLOWED_SQL and not safe_super_admin_broadcast:
         raise HTTPException(status_code=403, detail="Bu SQL amali ilova ruxsatlar ro'yxatida yo'q")
     if ";" in sql or "--" in sql or "/*" in sql or "*/" in sql:
         raise HTTPException(status_code=400, detail="SQL so'rovi rad etildi")
@@ -479,7 +488,6 @@ def legacy_sql(payload: LegacySqlInput, credentials=Depends(bearer), database=De
     if not match:
         raise HTTPException(status_code=400, detail="Jadval aniqlanmadi")
     table = match.group(1).lower()
-    role = claims.get("role")
     allowed_tables = {
         "admin": {"centers", "admin_portals", "teachers", "study_groups", "students", "attendance_records", "homework_records", "assessment_tests", "test_attempts", "payment_records", "notification_records", "parent_portals"},
         "teacher": {"centers", "teachers", "study_groups", "students", "attendance_records", "homework_records", "assessment_tests", "test_attempts", "payment_records", "notification_records"},
