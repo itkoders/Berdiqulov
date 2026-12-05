@@ -1,5 +1,10 @@
 import os
 import hashlib
+import json
+import re
+import hmac
+from typing import Any
+from fastapi.encoders import jsonable_encoder
 from contextlib import asynccontextmanager
 from typing import Optional
 from uuid import UUID
@@ -106,6 +111,462 @@ def db_pool() -> ConnectionPool:
     if pool is None:
         raise HTTPException(status_code=503, detail="Database is not configured")
     return pool
+
+
+LEGACY_ALLOWED_SQL = set(["select * from centers where id = $1::text limit 1","select * from teachers where center_id = $1::text order by full_name asc","select * from study_groups where center_id = $1::text order by name asc","select * from students where center_id = $1::text order by full_name asc","select * from attendance_records where center_id = $1::text order by date desc","select * from homework_records where center_id = $1::text order by assigned_date desc","select * from assessment_tests where center_id = $1::text order by created_at_epoch desc","select * from test_attempts where center_id = $1::text order by submitted_at_epoch desc","select * from payment_records where center_id = $1::text order by payment_date desc","select * from notification_records where center_id = $1::text order by created_at_epoch desc","select * from parent_portals where portal_key = $1::text limit 1","select * from teachers where center_id = $1::text and teacher_uid = $2::text limit 1","select * from admin_portals where admin_key = $1::text limit 1","insert into centers ( id, owner_uid, name, member_uids, admin_uids, admin_code_hash, last_admin_key, test_weight, attendance_weight, homework_weight, parent_portal_enabled, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::jsonb, $5::jsonb, $6::text, $7::text, 50, 25, 25, true, 1, $8::bigint, $8::bigint )","insert into admin_portals ( admin_key, center_id, center_name, owner_uid, active, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, true, 1, $5::bigint, $5::bigint ) on conflict (admin_key) do update set center_id = excluded.center_id, center_name = excluded.center_name, owner_uid = excluded.owner_uid, active = true, updated_at_epoch = excluded.updated_at_epoch","insert into admin_portals ( admin_key, center_id, center_name, owner_uid, active, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, true, 1, $5::bigint, $5::bigint ) on conflict (admin_key) do update set center_id = excluded.center_id, center_name = excluded.center_name, active = true, version = admin_portals.version + 1, updated_at_epoch = excluded.updated_at_epoch","update centers set admin_code_hash = $1::text, last_admin_key = $1::text, version = version + 1, updated_at_epoch = $2::bigint where id = $3::text","delete from admin_portals where admin_key = $1::text","select * from teachers where invite_key = $1::text limit 1","update teachers set teacher_uid = $1::text, member_uids = $2::jsonb, version = version + 1, updated_at_epoch = $3::bigint where id = $4::text","update study_groups set teacher_uid = $1::text, updated_at_epoch = $2::bigint where center_id = $3::text and (assigned_teacher_id = $4::text or id = any(select jsonb_array_elements_text($5::jsonb)))","update centers set name = $1::text, test_weight = $2::bigint, attendance_weight = $3::bigint, homework_weight = $4::bigint, parent_portal_enabled = $5::boolean, version = version + 1, updated_at_epoch = $6::bigint where id = $7::text","update centers set latest_app_version_code = $1::bigint, latest_app_version_name = $2::text, update_download_url = $3::text, update_notes = $4::text, github_update_repo = $5::text, version = version + 1, updated_at_epoch = $6::bigint where id = $7::text","insert into teachers ( id, center_id, owner_uid, teacher_uid, member_uids, full_name, email, phone, subject, active, portal_login, portal_code, invite_key, last_invite_key, assigned_group_ids, can_manage_students, can_manage_tests, can_manage_payments, salary_percent, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, $5::jsonb, $6::text, $7::text, $8::text, $9::text, $10::boolean, $11::text, $12::text, $13::text, '', $14::jsonb, $15::boolean, $16::boolean, $17::boolean, $18::double precision, $19::bigint, $20::bigint, $20::bigint ) on conflict (id) do update set member_uids = excluded.member_uids, full_name = excluded.full_name, phone = excluded.phone, subject = excluded.subject, portal_login = excluded.portal_login, portal_code = excluded.portal_code, invite_key = excluded.invite_key, assigned_group_ids = excluded.assigned_group_ids, can_manage_students = excluded.can_manage_students, can_manage_tests = excluded.can_manage_tests, can_manage_payments = excluded.can_manage_payments, salary_percent = excluded.salary_percent, version = excluded.version, updated_at_epoch = excluded.updated_at_epoch","update study_groups set assigned_teacher_id = $1::text, teacher_name = $2::text, teacher_uid = $3::text, version = version + 1, updated_at_epoch = $4::bigint where id = $5::text","update students set teacher_uid = $1::text, version = version + 1, updated_at_epoch = $2::bigint where id = $3::text","update study_groups set assigned_teacher_id = '', version = version + 1, updated_at_epoch = $1::bigint where id = $2::text","update teachers set active = $1::boolean, version = version + 1, updated_at_epoch = $2::bigint where id = $3::text","delete from teachers where id = $1::text","update study_groups set teacher_uid = $1::text, updated_at_epoch = $2::bigint where id = $3::text","update students set teacher_uid = $1::text, updated_at_epoch = $2::bigint where id = $3::text","insert into study_groups ( id, center_id, owner_uid, teacher_uid, member_uids, name, subject, teacher_name, schedule_days, lesson_time, assigned_teacher_id, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, $5::jsonb, $6::text, $7::text, $8::text, $9::text, $10::text, $11::text, $12::bigint, $13::bigint, $13::bigint ) on conflict (id) do update set teacher_uid = excluded.teacher_uid, member_uids = excluded.member_uids, name = excluded.name, subject = excluded.subject, teacher_name = excluded.teacher_name, schedule_days = excluded.schedule_days, lesson_time = excluded.lesson_time, assigned_teacher_id = excluded.assigned_teacher_id, version = excluded.version, updated_at_epoch = excluded.updated_at_epoch","update students set group_id = '', group_name = 'guruhsiz', updated_at_epoch = $1::bigint where center_id = $2::text and group_id = $3::text","delete from study_groups where id = $1::text and center_id = $2::text","update students set group_id = $1::text, group_name = $2::text, subject = $3::text, teacher_uid = $4::text, member_uids = $5::jsonb, version = $6::bigint, updated_at_epoch = $7::bigint where id = $8::text and center_id = $9::text","insert into students ( id, center_id, owner_uid, teacher_uid, member_uids, full_name, phone, parent_phone, group_id, group_name, subject, enrolled_date, monthly_fee, discount_percent, portal_login, portal_code, portal_key, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, $5::jsonb, $6::text, $7::text, $8::text, $9::text, $10::text, $11::text, $12::text, $13::double precision, $14::double precision, $15::text, $16::text, $17::text, $18::bigint, $19::bigint, $19::bigint ) on conflict (id) do update set teacher_uid = excluded.teacher_uid, member_uids = excluded.member_uids, full_name = excluded.full_name, phone = excluded.phone, parent_phone = excluded.parent_phone, group_id = excluded.group_id, group_name = excluded.group_name, subject = excluded.subject, enrolled_date = excluded.enrolled_date, monthly_fee = excluded.monthly_fee, discount_percent = excluded.discount_percent, portal_login = excluded.portal_login, portal_code = excluded.portal_code, portal_key = excluded.portal_key, version = excluded.version, updated_at_epoch = excluded.updated_at_epoch","delete from parent_portals where portal_key = $1::text","delete from students where id = $1::text and center_id = $2::text","insert into parent_portals ( portal_key, center_id, center_name, student_id, student_name, group_name, subject, teacher_name, enrolled_date, portal_login, parent_portal_enabled, overall_rating_score, average_test_percent, attendance_percent, homework_completion_percent, average_readiness_score, rasch_theta, has_rasch_theta, rasch_level_uz, present_count, absent_count, late_count, excused_count, current_month_due, current_month_paid, current_month_debt, test_scores_history_json, recent_tests_json, recent_attendance_json, recent_homework_json, recent_payments_json, recent_alerts_json, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::text, $9::text, $10::text, $11::boolean, $12::double precision, $13::double precision, $14::double precision, $15::double precision, $16::double precision, $17::double precision, $18::boolean, $19::text, $20::bigint, $21::bigint, $22::bigint, $23::bigint, $24::double precision, $25::double precision, $26::double precision, $27::jsonb, $28::text, $29::text, $30::text, $31::text, $32::text, 1, $33::bigint, $33::bigint ) on conflict (portal_key) do update set center_id = excluded.center_id, center_name = excluded.center_name, student_id = excluded.student_id, student_name = excluded.student_name, group_name = excluded.group_name, subject = excluded.subject, teacher_name = excluded.teacher_name, enrolled_date = excluded.enrolled_date, portal_login = excluded.portal_login, parent_portal_enabled = excluded.parent_portal_enabled, overall_rating_score = excluded.overall_rating_score, average_test_percent = excluded.average_test_percent, attendance_percent = excluded.attendance_percent, homework_completion_percent = excluded.homework_completion_percent, average_readiness_score = excluded.average_readiness_score, rasch_theta = excluded.rasch_theta, has_rasch_theta = excluded.has_rasch_theta, rasch_level_uz = excluded.rasch_level_uz, present_count = excluded.present_count, absent_count = excluded.absent_count, late_count = excluded.late_count, excused_count = excluded.excused_count, current_month_due = excluded.current_month_due, current_month_paid = excluded.current_month_paid, current_month_debt = excluded.current_month_debt, test_scores_history_json = excluded.test_scores_history_json, recent_tests_json = excluded.recent_tests_json, recent_attendance_json = excluded.recent_attendance_json, recent_homework_json = excluded.recent_homework_json, recent_payments_json = excluded.recent_payments_json, recent_alerts_json = excluded.recent_alerts_json, version = parent_portals.version + 1, updated_at_epoch = excluded.updated_at_epoch","select * from students where portal_key = $1::text limit 1","insert into attendance_records ( id, center_id, owner_uid, teacher_uid, member_uids, student_id, group_id, date, month_key, status, note, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, $5::jsonb, $6::text, $7::text, $8::text, $9::text, $10::text, $11::text, $12::bigint, $13::bigint, $13::bigint ) on conflict (id) do update set status = excluded.status, note = excluded.note, version = excluded.version, updated_at_epoch = excluded.updated_at_epoch","insert into homework_records ( id, center_id, owner_uid, teacher_uid, member_uids, student_id, group_id, assigned_date, title, content, completion_status, readiness_score, teacher_comment, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, $5::jsonb, $6::text, $7::text, $8::text, $9::text, $10::text, $11::text, $12::bigint, $13::text, 1, $14::bigint, $14::bigint ) on conflict (id) do update set title = excluded.title, content = excluded.content, completion_status = excluded.completion_status, readiness_score = excluded.readiness_score, teacher_comment = excluded.teacher_comment, version = homework_records.version + 1, updated_at_epoch = excluded.updated_at_epoch","insert into homework_records ( id, center_id, owner_uid, teacher_uid, member_uids, student_id, group_id, assigned_date, title, content, completion_status, readiness_score, teacher_comment, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, $5::jsonb, $6::text, $7::text, $8::text, $9::text, '', $10::text, $11::bigint, $12::text, 1, $13::bigint, $13::bigint ) on conflict (id) do update set title = excluded.title, completion_status = excluded.completion_status, readiness_score = excluded.readiness_score, teacher_comment = excluded.teacher_comment, version = homework_records.version + 1, updated_at_epoch = excluded.updated_at_epoch","insert into assessment_tests ( id, center_id, owner_uid, teacher_uid, member_uids, title, subject, group_id, duration_minutes, question_count, questions_json, anchor_calibrated, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, $5::jsonb, $6::text, $7::text, $8::text, $9::bigint, $10::bigint, $11::jsonb, $12::boolean, 1, $13::bigint, $13::bigint )","delete from test_attempts where test_id = $1::text and center_id = $2::text","delete from assessment_tests where id = $1::text and center_id = $2::text","select * from test_attempts where id = $1::text limit 1","insert into test_attempts ( id, center_id, owner_uid, teacher_uid, member_uids, attempt_key, test_id, test_title, student_id, group_id, mode, answers_json, correct_count, wrong_count, percentage, wrong_questions_json, uncertain_questions_json, rasch_theta, rasch_se, submitted_at_epoch, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, $5::jsonb, $1::text, $6::text, $7::text, $8::text, $9::text, $10::text, $11::jsonb, $12::bigint, $13::bigint, $14::double precision, $15::jsonb, $16::jsonb, $17::double precision, $18::double precision, $19::bigint, 1, $19::bigint, $19::bigint )","insert into payment_records ( id, center_id, owner_uid, teacher_uid, member_uids, student_id, student_name, month_key, monthly_fee, discount_amount, paid_amount, debt_amount, payment_date, payment_type, note, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, $5::jsonb, $6::text, $7::text, $8::text, $9::double precision, $10::double precision, $11::double precision, $12::double precision, $13::text, $14::text, $15::text, 1, $16::bigint, $16::bigint )","insert into notification_records ( id, center_id, owner_uid, teacher_uid, member_uids, student_id, student_name, type, title, message, read, sent_telegram, created_at_epoch, version, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, $5::jsonb, $6::text, $7::text, $8::text, $9::text, $10::text, false, $11::boolean, $12::bigint, 1, $12::bigint )","update notification_records set read = true, version = version + 1, updated_at_epoch = $1::bigint where id = $2::text","select * from students where id = $1::text limit 1","select * from test_attempts where center_id = $1::text and student_id = $2::text order by submitted_at_epoch desc","select code_hash from super_admin_config where id = 'master' limit 1","insert into super_admin_config (id, code_hash, updated_at_epoch) values ('master', $1::text, $2::bigint) on conflict (id) do nothing","select * from centers order by created_at_epoch desc","select center_id, count(*) as cnt from students group by center_id","select center_id, count(*) as cnt from teachers group by center_id","select center_id, count(*) as cnt from study_groups group by center_id","select center_id, count(*) as cnt from test_attempts group by center_id","select center_id, coalesce(sum(paid_amount), 0) as paid_sum from payment_records group by center_id","select * from global_announcements order by created_at_epoch desc limit 20","insert into centers ( id, owner_uid, name, member_uids, admin_uids, admin_code_hash, last_admin_key, test_weight, attendance_weight, homework_weight, parent_portal_enabled, status, plan, max_students, render_portal_url, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::jsonb, $5::jsonb, $6::text, $7::text, 50, 25, 25, true, 'active', $8::text, $9::bigint, $10::text, 1, $11::bigint, $11::bigint )","insert into admin_portals ( admin_key, center_id, center_name, owner_uid, active, version, created_at_epoch, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, true, 1, $5::bigint, $5::bigint )","update centers set status = $1::text, plan = $2::text, max_students = $3::bigint, render_portal_url = $4::text, latest_app_version_code = $5::bigint, latest_app_version_name = $6::text, update_download_url = $7::text, github_update_repo = $8::text, version = version + 1, updated_at_epoch = $9::bigint where id = $10::text","delete from admin_portals where center_id = $1::text","update centers set latest_app_version_code = case when $1::bigint > 0 then $1::bigint else latest_app_version_code end, latest_app_version_name = case when $2::text <> '' then $2::text else latest_app_version_name end, update_download_url = case when $3::text <> '' then $3::text else update_download_url end, update_notes = case when $4::text <> '' then $4::text else update_notes end, github_update_repo = case when $5::text <> '' then $5::text else github_update_repo end, render_portal_url = case when $6::text <> '' then $6::text else render_portal_url end, version = version + 1, updated_at_epoch = $7::bigint","insert into global_announcements (id, title, message, target_plan, created_at_epoch) values ($1::text, $2::text, $3::text, $4::text, $5::bigint)","select * from centers where status <> 'suspended'","select * from global_announcements order by created_at_epoch desc limit 10"])
+
+
+def _legacy_normalize_sql(sql: str) -> str:
+    return re.sub(r"\s+", " ", sql.strip()).lower()
+
+
+def _legacy_json_list(value):
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+            return decoded if isinstance(decoded, list) else []
+        except Exception:
+            return []
+    return []
+
+
+def _legacy_issue_token(claims: dict) -> str:
+    secret = os.getenv("AUTH_JWT_SECRET", "")
+    if not secret:
+        raise HTTPException(status_code=503, detail="API authentication is not configured")
+    now = int(datetime.now(timezone.utc).timestamp())
+    payload = {
+        **claims,
+        "auth_type": "legacy",
+        "iss": "talim-nazorati-api",
+        "aud": "talim-nazorati-android",
+        "iat": now,
+        "exp": now + 60 * 60 * 24 * 30,
+        "jti": secrets.token_urlsafe(18),
+    }
+    return jwt.encode(payload, secret, algorithm="HS256")
+
+
+def _legacy_decode_token(credentials):
+    if not credentials or credentials.scheme.lower() != "bearer":
+        raise HTTPException(status_code=401, detail="Render sessiyasi talab qilinadi")
+    secret = os.getenv("AUTH_JWT_SECRET", "")
+    if not secret:
+        raise HTTPException(status_code=503, detail="API authentication is not configured")
+    try:
+        claims = jwt.decode(
+            credentials.credentials,
+            secret,
+            algorithms=["HS256"],
+            issuer="talim-nazorati-api",
+            audience="talim-nazorati-android",
+            options={"require": ["exp", "iat", "sub", "jti"]},
+        )
+        if claims.get("auth_type") != "legacy":
+            raise ValueError("Wrong token type")
+        return claims
+    except Exception:
+        raise HTTPException(status_code=401, detail="Render sessiyasi eskirgan. Qayta kiring.")
+
+
+@app.post("/v1/legacy/session")
+def create_legacy_session(payload: LegacySessionInput, database=Depends(db_pool)):
+    role = payload.role.strip().lower()
+    key = payload.key.strip().lower()
+    now = int(datetime.now(timezone.utc).timestamp())
+    claims = {"sub": "", "role": role}
+
+    if role == "admin":
+        with database.connection() as conn:
+            row = conn.execute(
+                """SELECT ap.center_id, ap.owner_uid, ap.active, c.name, c.status
+                   FROM admin_portals ap JOIN centers c ON c.id=ap.center_id
+                   WHERE ap.admin_key=%s LIMIT 1""",
+                (key,),
+            ).fetchone()
+            if not row:
+                center_name = (payload.center_name or "").strip()[:120]
+                if not center_name:
+                    raise HTTPException(status_code=401, detail="Admin kodi topilmadi")
+                center_id = "ctr_" + secrets.token_hex(8)
+                owner_uid = "admin_" + center_id
+                members = json.dumps([owner_uid])
+                conn.execute(
+                    """INSERT INTO centers
+                       (id,owner_uid,name,member_uids,admin_uids,admin_code_hash,last_admin_key,
+                        test_weight,attendance_weight,homework_weight,parent_portal_enabled,
+                        version,created_at_epoch,updated_at_epoch)
+                       VALUES (%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s,50,25,25,TRUE,1,%s,%s)""",
+                    (center_id, owner_uid, center_name, members, members, key, key, now, now),
+                )
+                conn.execute(
+                    """INSERT INTO admin_portals
+                       (admin_key,center_id,center_name,owner_uid,active,version,created_at_epoch,updated_at_epoch)
+                       VALUES (%s,%s,%s,%s,TRUE,1,%s,%s)""",
+                    (key, center_id, center_name, owner_uid, now, now),
+                )
+                row = {"center_id": center_id, "owner_uid": owner_uid, "active": True, "status": "ACTIVE"}
+            if not row["active"]:
+                raise HTTPException(status_code=403, detail="Bu Admin kodi o'chirilgan")
+            if str(row.get("status") or "").upper() == "SUSPENDED":
+                raise HTTPException(status_code=403, detail="Markaz faoliyati vaqtincha to'xtatilgan")
+            claims.update({
+                "sub": str(row["owner_uid"] or ("admin_" + str(row["center_id"]))),
+                "uid": str(row["owner_uid"] or ("admin_" + str(row["center_id"]))),
+                "owner_uid": str(row["owner_uid"] or ("admin_" + str(row["center_id"]))),
+                "center_id": str(row["center_id"]),
+            })
+
+    elif role == "teacher":
+        with database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM teachers WHERE invite_key=%s LIMIT 1", (key,)
+            ).fetchone()
+            if not row or not row["active"]:
+                raise HTTPException(status_code=401, detail="Ustoz login yoki kodi noto'g'ri")
+            teacher_id = str(row["id"])
+            center_id = str(row["center_id"])
+            teacher_uid = str(row.get("teacher_uid") or "")
+            if not teacher_uid or teacher_uid.startswith("pending_"):
+                teacher_uid = "claimed_" + teacher_id
+            members = _legacy_json_list(row.get("member_uids"))
+            if teacher_uid not in members:
+                members.append(teacher_uid)
+            conn.execute(
+                """UPDATE teachers SET teacher_uid=%s,member_uids=%s::jsonb,
+                   version=version+1,updated_at_epoch=%s WHERE id=%s AND center_id=%s""",
+                (teacher_uid, json.dumps(members), now, teacher_id, center_id),
+            )
+            group_ids = _legacy_json_list(row.get("assigned_group_ids"))
+            if group_ids:
+                conn.execute(
+                    """UPDATE study_groups SET teacher_uid=%s,updated_at_epoch=%s
+                       WHERE center_id=%s AND (assigned_teacher_id=%s OR id=ANY(%s))""",
+                    (teacher_uid, now, center_id, teacher_id, group_ids),
+                )
+            center = conn.execute("SELECT status FROM centers WHERE id=%s", (center_id,)).fetchone()
+            if not center or str(center.get("status") or "").upper() == "SUSPENDED":
+                raise HTTPException(status_code=403, detail="Markaz faoliyati vaqtincha to'xtatilgan")
+            claims.update({
+                "sub": teacher_uid,
+                "uid": teacher_uid,
+                "owner_uid": str(row.get("owner_uid") or ""),
+                "center_id": center_id,
+                "teacher_id": teacher_id,
+            })
+
+    elif role == "parent":
+        with database.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM parent_portals WHERE portal_key=%s LIMIT 1", (key,)
+            ).fetchone()
+            if row:
+                if not row.get("parent_portal_enabled", True):
+                    raise HTTPException(status_code=403, detail="Ota-ona kabineti vaqtincha o'chirilgan")
+                center_id = str(row["center_id"])
+                student_id = str(row["student_id"])
+            else:
+                student = conn.execute(
+                    "SELECT * FROM students WHERE portal_key=%s LIMIT 1", (key,)
+                ).fetchone()
+                if not student:
+                    raise HTTPException(status_code=401, detail="Ota-ona login yoki kodi noto'g'ri")
+                center_id = str(student["center_id"])
+                student_id = str(student["id"])
+            center = conn.execute(
+                "SELECT status,parent_portal_enabled FROM centers WHERE id=%s", (center_id,)
+            ).fetchone()
+            if not center or str(center.get("status") or "").upper() == "SUSPENDED":
+                raise HTTPException(status_code=403, detail="Markaz faoliyati vaqtincha to'xtatilgan")
+            if not center.get("parent_portal_enabled", True):
+                raise HTTPException(status_code=403, detail="Ota-ona kabineti vaqtincha o'chirilgan")
+            claims.update({
+                "sub": "parent_" + student_id,
+                "uid": "parent_" + student_id,
+                "center_id": center_id,
+                "student_id": student_id,
+                "portal_key": key,
+            })
+
+    elif role == "super_admin":
+        with database.connection() as conn:
+            existing = conn.execute(
+                "SELECT code_hash FROM super_admin_config WHERE id='master' LIMIT 1"
+            ).fetchone()
+            env_code = os.getenv("SUPER_ADMIN_CODE", "").strip()
+            env_hash = hashlib.sha256(("super_admin:" + re.sub(r"\s+", "", env_code)).encode()).hexdigest() if env_code else ""
+            valid = bool(existing and hmac.compare_digest(key, str(existing.get("code_hash") or "")))
+            valid = valid or bool(env_hash and hmac.compare_digest(key, env_hash))
+            if not existing and not env_hash and payload.setup_master:
+                conn.execute(
+                    """INSERT INTO super_admin_config(id,code_hash,updated_at_epoch)
+                       VALUES('master',%s,%s) ON CONFLICT(id) DO NOTHING""",
+                    (key, now),
+                )
+                check = conn.execute(
+                    "SELECT code_hash FROM super_admin_config WHERE id='master' LIMIT 1"
+                ).fetchone()
+                valid = bool(check and hmac.compare_digest(key, str(check.get("code_hash") or "")))
+            if not valid:
+                raise HTTPException(status_code=401, detail="Super Admin kaliti noto'g'ri yoki hali o'rnatilmagan")
+            claims.update({"sub": "super_admin", "uid": "super_admin"})
+
+    else:
+        raise HTTPException(status_code=422, detail="Noma'lum kirish turi")
+
+    token = _legacy_issue_token(claims)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": 60 * 60 * 24 * 30,
+        "role": role,
+        "center_id": claims.get("center_id", ""),
+        "uid": claims.get("uid", ""),
+        "teacher_id": claims.get("teacher_id", ""),
+        "student_id": claims.get("student_id", ""),
+    }
+
+
+@app.get("/v1/legacy/super-admin/configured")
+def legacy_super_admin_configured(database=Depends(db_pool)):
+    if os.getenv("SUPER_ADMIN_CODE", "").strip():
+        return {"configured": True}
+    with database.connection() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM super_admin_config WHERE id='master' AND code_hash<>'' LIMIT 1"
+        ).fetchone()
+    return {"configured": bool(row)}
+
+
+def _legacy_split_sql_list(value: str):
+    items, start, depth, quote = [], 0, 0, None
+    for index, char in enumerate(value):
+        if quote:
+            if char == quote:
+                quote = None
+            continue
+        if char in ("'", '"'):
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "," and depth == 0:
+            items.append(value[start:index].strip())
+            start = index + 1
+    items.append(value[start:].strip())
+    return items
+
+
+def _legacy_insert_map(sql: str, params: list):
+    match = re.search(
+        r"INSERT INTO\s+[a-z_][a-z0-9_]*\s*\((.*?)\)\s*VALUES\s*\((.*?)\)",
+        sql, re.I | re.S
+    )
+    if not match:
+        return {}
+    columns = [x.strip().strip('"').lower() for x in _legacy_split_sql_list(match.group(1))]
+    values = _legacy_split_sql_list(match.group(2))
+    mapped = {}
+    for index, column in enumerate(columns):
+        if index < len(values):
+            placeholder = re.fullmatch(r"\$(\d+)(?:::[a-z ]+)?", values[index].strip(), re.I)
+            if placeholder:
+                position = int(placeholder.group(1)) - 1
+                mapped[column] = params[position] if 0 <= position < len(params) else None
+            else:
+                mapped[column] = values[index].strip()
+    return mapped
+
+
+def _legacy_compile_sql(sql: str, params: list):
+    ordered = []
+    def replace(match):
+        position = int(match.group(1)) - 1
+        if position < 0 or position >= len(params):
+            raise HTTPException(status_code=400, detail="SQL parametrlar soni mos emas")
+        ordered.append(params[position])
+        return "%s"
+    return re.sub(r"\$(\d+)", replace, sql), ordered
+
+
+def _legacy_scope_sql(sql: str, params: list, table: str, claims: dict):
+    role = claims.get("role")
+    center_id = str(claims.get("center_id") or "")
+    operation = sql.lstrip().split(" ", 1)[0].upper()
+
+    if table in {"super_admin_config", "global_announcements"}:
+        if role != "super_admin":
+            raise HTTPException(status_code=403, detail="Bu amal faqat Super Admin uchun")
+        return sql, params
+
+    if role == "super_admin":
+        return sql, params
+    if not center_id:
+        raise HTTPException(status_code=403, detail="Sessiyaga markaz biriktirilmagan")
+
+    if table == "centers":
+        match = re.search(r"\bid\s*=\s*\$(\d+)", sql, re.I)
+        if not match:
+            raise HTTPException(status_code=403, detail="Boshqa markazlar ma'lumotiga ruxsat yo'q")
+        pos = int(match.group(1)) - 1
+        if pos >= len(params) or str(params[pos]) != center_id:
+            raise HTTPException(status_code=403, detail="Markaz ruxsati mos emas")
+        return sql, params
+
+    if operation == "INSERT":
+        mapped = _legacy_insert_map(sql, params)
+        if str(mapped.get("center_id") or "") != center_id:
+            raise HTTPException(status_code=403, detail="Yozuv boshqa markazga tegishli")
+        return sql, params
+
+    match = re.search(r"\bcenter_id\s*=\s*\$(\d+)", sql, re.I)
+    if match:
+        pos = int(match.group(1)) - 1
+        if pos >= len(params) or str(params[pos]) != center_id:
+            raise HTTPException(status_code=403, detail="Markaz ruxsati mos emas")
+        return sql, params
+
+    next_pos = len(params) + 1
+    clause = " AND center_id = $" + str(next_pos)
+    boundary = re.search(r"\b(ORDER\s+BY|GROUP\s+BY|LIMIT|RETURNING)\b", sql, re.I)
+    if boundary:
+        sql = sql[:boundary.start()].rstrip() + clause + " " + sql[boundary.start():]
+    else:
+        sql = sql.rstrip() + clause
+    params.append(center_id)
+    return sql, params
+
+
+def _legacy_teacher_visible(row: dict, claims: dict, group_ids: set):
+    uid = str(claims.get("uid") or "")
+    teacher_id = str(claims.get("teacher_id") or "")
+    members = _legacy_json_list(row.get("member_uids"))
+    return (
+        row.get("teacher_uid") == uid
+        or uid in members
+        or str(row.get("assigned_teacher_id") or "") == teacher_id
+        or str(row.get("group_id") or "") in group_ids
+        or str(row.get("id") or "") == teacher_id
+        or "id" not in row
+    )
+
+
+@app.post("/v1/legacy/sql")
+def legacy_sql(payload: LegacySqlInput, credentials=Depends(bearer), database=Depends(db_pool)):
+    claims = _legacy_decode_token(credentials)
+    sql = payload.query.strip()
+    normalized = _legacy_normalize_sql(sql)
+    if normalized not in LEGACY_ALLOWED_SQL:
+        raise HTTPException(status_code=403, detail="Bu SQL amali ilova ruxsatlar ro'yxatida yo'q")
+    if ";" in sql or "--" in sql or "/*" in sql or "*/" in sql:
+        raise HTTPException(status_code=400, detail="SQL so'rovi rad etildi")
+    match = re.search(r"\b(?:FROM|INTO|UPDATE|DELETE\s+FROM)\s+([a-z_][a-z0-9_]*)\b", sql, re.I)
+    if not match:
+        raise HTTPException(status_code=400, detail="Jadval aniqlanmadi")
+    table = match.group(1).lower()
+    role = claims.get("role")
+    allowed_tables = {
+        "admin": {"centers", "admin_portals", "teachers", "study_groups", "students", "attendance_records", "homework_records", "assessment_tests", "test_attempts", "payment_records", "notification_records", "parent_portals"},
+        "teacher": {"centers", "teachers", "study_groups", "students", "attendance_records", "homework_records", "assessment_tests", "test_attempts", "payment_records", "notification_records"},
+        "parent": {"centers", "parent_portals", "students", "assessment_tests", "test_attempts", "notification_records"},
+        "super_admin": {"centers", "admin_portals", "teachers", "study_groups", "students", "attendance_records", "homework_records", "assessment_tests", "test_attempts", "payment_records", "notification_records", "parent_portals", "super_admin_config", "global_announcements"},
+    }
+    if table not in allowed_tables.get(role, set()):
+        raise HTTPException(status_code=403, detail="Bu jadvalga ruxsat yo'q")
+
+    params = list(payload.params)
+    sql, params = _legacy_scope_sql(sql, params, table, claims)
+
+    teacher_groups = set()
+    teacher_can_pay = False
+    if role == "teacher":
+        with database.connection() as conn:
+            teacher = conn.execute(
+                "SELECT can_manage_payments FROM teachers WHERE id=%s AND center_id=%s",
+                (claims.get("teacher_id"), claims.get("center_id")),
+            ).fetchone()
+            if not teacher:
+                raise HTTPException(status_code=403, detail="Ustoz hisobi topilmadi")
+            teacher_can_pay = bool(teacher.get("can_manage_payments"))
+            groups = conn.execute(
+                "SELECT id FROM study_groups WHERE center_id=%s AND (assigned_teacher_id=%s OR teacher_uid=%s)",
+                (claims.get("center_id"), claims.get("teacher_id"), claims.get("uid")),
+            ).fetchall()
+            teacher_groups = {str(x["id"]) for x in groups}
+        if table == "payment_records" and not teacher_can_pay:
+            raise HTTPException(status_code=403, detail="To'lovlarni boshqarish ruxsati yo'q")
+
+    operation = sql.lstrip().split(" ", 1)[0].upper()
+    if role == "teacher" and operation in {"UPDATE", "DELETE"}:
+        target = re.search(r"\bid\s*=\s*\$(\d+)", sql, re.I)
+        if target:
+            pos = int(target.group(1)) - 1
+            if pos >= len(params):
+                raise HTTPException(status_code=400, detail="Yozuv ID si topilmadi")
+            with database.connection() as conn:
+                row = conn.execute(
+                    "SELECT * FROM " + table + " WHERE id=%s AND center_id=%s LIMIT 1",
+                    (params[pos], claims.get("center_id")),
+                ).fetchone()
+            if not row or not _legacy_teacher_visible(row, claims, teacher_groups):
+                raise HTTPException(status_code=403, detail="Bu yozuvni o'zgartirish ruxsati yo'q")
+        elif table == "study_groups" and "assigned_teacher_id" in normalized:
+            if str(claims.get("teacher_id")) not in [str(x) for x in params]:
+                raise HTTPException(status_code=403, detail="Faqat o'z guruhlaringizni boshqarishingiz mumkin")
+        else:
+            raise HTTPException(status_code=403, detail="Ustoz uchun ommaviy o'zgartirish taqiqlangan")
+
+    if role == "teacher" and operation == "INSERT":
+        mapped = _legacy_insert_map(sql, params)
+        members = _legacy_json_list(mapped.get("member_uids"))
+        if str(mapped.get("teacher_uid") or "") != str(claims.get("uid")) and str(claims.get("uid")) not in members:
+            raise HTTPException(status_code=403, detail="Yozuv ustoz hisobiga biriktirilmagan")
+
+    if role == "parent":
+        if operation == "INSERT":
+            mapped = _legacy_insert_map(sql, params)
+            if table != "test_attempts" or str(mapped.get("student_id") or "") != str(claims.get("student_id")):
+                raise HTTPException(status_code=403, detail="Ota-ona faqat o'z farzandining testini yubora oladi")
+            with database.connection() as conn:
+                allowed = conn.execute(
+                    """SELECT 1 FROM students s JOIN assessment_tests t
+                       ON t.id=%s AND t.group_id=s.group_id AND t.center_id=s.center_id
+                       WHERE s.id=%s AND s.center_id=%s LIMIT 1""",
+                    (mapped.get("test_id"), claims.get("student_id"), claims.get("center_id")),
+                ).fetchone()
+            if not allowed:
+                raise HTTPException(status_code=403, detail="Test ushbu o'quvchiga tegishli emas")
+        elif operation != "SELECT":
+            raise HTTPException(status_code=403, detail="Ota-ona kabinetida bu amal taqiqlangan")
+
+    compiled, ordered_params = _legacy_compile_sql(sql, params)
+    with database.connection() as conn:
+        cursor = conn.execute(compiled, ordered_params)
+        rows = cursor.fetchall() if cursor.description else []
+        row_count = cursor.rowcount if cursor.rowcount >= 0 else len(rows)
+
+    if role == "teacher" and operation == "SELECT":
+        rows = [row for row in rows if _legacy_teacher_visible(row, claims, teacher_groups)]
+    if role == "parent" and operation == "SELECT":
+        student_id = str(claims.get("student_id") or "")
+        if table == "students":
+            rows = [row for row in rows if str(row.get("id") or "") == student_id]
+        elif table == "parent_portals":
+            rows = [row for row in rows if str(row.get("student_id") or "") == student_id]
+        elif table == "test_attempts":
+            rows = [row for row in rows if str(row.get("student_id") or "") == student_id]
+        elif table == "assessment_tests":
+            with database.connection() as conn:
+                student = conn.execute("SELECT group_id FROM students WHERE id=%s AND center_id=%s", (student_id, claims.get("center_id"))).fetchone()
+            group_id = str(student.get("group_id") or "") if student else ""
+            rows = [row for row in rows if str(row.get("group_id") or "") == group_id]
+        row_count = len(rows)
+
+    return {"rows": jsonable_encoder(rows), "rowCount": row_count}
+
 
 def current_user(credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer)):
     if not credentials or credentials.scheme.lower() != "bearer":
@@ -378,6 +839,18 @@ class NotificationInput(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     message: str = Field(min_length=1, max_length=4000)
     sent_telegram: bool = False
+
+class LegacySessionInput(BaseModel):
+    role: str = Field(min_length=3, max_length=24)
+    key: str = Field(min_length=32, max_length=128)
+    center_name: Optional[str] = Field(default=None, max_length=120)
+    setup_master: bool = False
+
+
+class LegacySqlInput(BaseModel):
+    query: str = Field(min_length=8, max_length=16000)
+    params: list[Any] = Field(default_factory=list, max_length=100)
+
 
 @app.get("/")
 def root():
