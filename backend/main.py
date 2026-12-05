@@ -475,9 +475,18 @@ def legacy_sql(payload: LegacySqlInput, credentials=Depends(bearer), database=De
     safe_super_admin_broadcast = (
         role == "super_admin"
         and (
-            normalized == "select * from centers where status <> 'suspended'"
-            or normalized == "insert into global_announcements (id, title, message, target_plan, created_at_epoch) values ($1::text, $2::text, $3::text, $4::text, $5::bigint)"
-            or normalized == "insert into notification_records ( id, center_id, owner_uid, teacher_uid, member_uids, student_id, student_name, type, title, message, read, sent_telegram, created_at_epoch, version, updated_at_epoch ) values ( $1::text, $2::text, $3::text, $4::text, $5::jsonb, $6::text, $7::text, $8::text, $9::text, $10::text, false, $11::boolean, $12::bigint, 1, $12::bigint )"
+            re.fullmatch(
+                r"select \\* from centers where status <> 'suspended'(?: order by created_at_epoch desc)?",
+                normalized,
+            ) is not None
+            or re.fullmatch(
+                r"insert into global_announcements \\(id, title, message, target_plan, created_at_epoch\\) values \\(\\$1::text, \\$2::text, \\$3::text, \\$4::text, \\$5::bigint\\)",
+                normalized,
+            ) is not None
+            or re.fullmatch(
+                r"insert into notification_records \\( id, center_id, owner_uid, teacher_uid, member_uids, student_id, student_name, type, title, message, read, sent_telegram, created_at_epoch, version, updated_at_epoch \\) values \\( \\$1::text, \\$2::text, \\$3::text, \\$4::text, \\$5::jsonb, \\$6::text, \\$7::text, \\$8::text, \\$9::text, \\$10::text, false, \\$11::boolean, \\$12::bigint, 1, \\$12::bigint \\)",
+                normalized,
+            ) is not None
         )
     )
     if normalized not in LEGACY_ALLOWED_SQL and not safe_super_admin_broadcast:
