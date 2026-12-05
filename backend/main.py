@@ -488,6 +488,8 @@ def legacy_sql(payload: LegacySqlInput, credentials=Depends(bearer), database=De
     }
     if table not in allowed_tables.get(role, set()):
         raise HTTPException(status_code=403, detail="Bu jadvalga ruxsat yo'q")
+    if role != "super_admin" and "group by" in normalized:
+        raise HTTPException(status_code=403, detail="Umumiy statistikaga faqat Super Admin kira oladi")
 
     params = list(payload.params)
     sql, params = _legacy_scope_sql(sql, params, table, claims)
@@ -510,9 +512,10 @@ def legacy_sql(payload: LegacySqlInput, credentials=Depends(bearer), database=De
             teacher_groups = {str(x["id"]) for x in groups}
         if table == "payment_records" and not teacher_can_pay:
             raise HTTPException(status_code=403, detail="To'lovlarni boshqarish ruxsati yo'q")
-        if table in {"students", "study_groups"} and not bool(teacher.get("can_manage_students", True)):
+        write_operation = sql.lstrip().split(" ", 1)[0].upper() in {"INSERT", "UPDATE", "DELETE"}
+        if write_operation and table in {"students", "study_groups"} and not bool(teacher.get("can_manage_students", True)):
             raise HTTPException(status_code=403, detail="O'quvchilarni boshqarish ruxsati yo'q")
-        if table in {"assessment_tests", "test_attempts"} and not bool(teacher.get("can_manage_tests", True)):
+        if write_operation and table in {"assessment_tests", "test_attempts"} and not bool(teacher.get("can_manage_tests", True)):
             raise HTTPException(status_code=403, detail="Testlarni boshqarish ruxsati yo'q")
 
     operation = sql.lstrip().split(" ", 1)[0].upper()
