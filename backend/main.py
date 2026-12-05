@@ -107,6 +107,18 @@ def get_app_update():
     }
 
 
+class LegacySessionInput(BaseModel):
+    role: str = Field(min_length=3, max_length=24)
+    key: str = Field(min_length=32, max_length=128)
+    center_name: Optional[str] = Field(default=None, max_length=120)
+    setup_master: bool = False
+
+
+class LegacySqlInput(BaseModel):
+    query: str = Field(min_length=8, max_length=16000)
+    params: list[Any] = Field(default_factory=list, max_length=100)
+
+
 def db_pool() -> ConnectionPool:
     if pool is None:
         raise HTTPException(status_code=503, detail="Database is not configured")
@@ -471,7 +483,7 @@ def legacy_sql(payload: LegacySqlInput, credentials=Depends(bearer), database=De
     allowed_tables = {
         "admin": {"centers", "admin_portals", "teachers", "study_groups", "students", "attendance_records", "homework_records", "assessment_tests", "test_attempts", "payment_records", "notification_records", "parent_portals"},
         "teacher": {"centers", "teachers", "study_groups", "students", "attendance_records", "homework_records", "assessment_tests", "test_attempts", "payment_records", "notification_records"},
-        "parent": {"centers", "parent_portals", "students", "assessment_tests", "test_attempts", "notification_records"},
+        "parent": {"centers", "parent_portals", "students", "assessment_tests", "test_attempts"},
         "super_admin": {"centers", "admin_portals", "teachers", "study_groups", "students", "attendance_records", "homework_records", "assessment_tests", "test_attempts", "payment_records", "notification_records", "parent_portals", "super_admin_config", "global_announcements"},
     }
     if table not in allowed_tables.get(role, set()):
@@ -498,6 +510,10 @@ def legacy_sql(payload: LegacySqlInput, credentials=Depends(bearer), database=De
             teacher_groups = {str(x["id"]) for x in groups}
         if table == "payment_records" and not teacher_can_pay:
             raise HTTPException(status_code=403, detail="To'lovlarni boshqarish ruxsati yo'q")
+        if table in {"students", "study_groups"} and not bool(teacher.get("can_manage_students", True)):
+            raise HTTPException(status_code=403, detail="O'quvchilarni boshqarish ruxsati yo'q")
+        if table in {"assessment_tests", "test_attempts"} and not bool(teacher.get("can_manage_tests", True)):
+            raise HTTPException(status_code=403, detail="Testlarni boshqarish ruxsati yo'q")
 
     operation = sql.lstrip().split(" ", 1)[0].upper()
     if role == "teacher" and operation in {"UPDATE", "DELETE"}:
@@ -839,18 +855,6 @@ class NotificationInput(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     message: str = Field(min_length=1, max_length=4000)
     sent_telegram: bool = False
-
-class LegacySessionInput(BaseModel):
-    role: str = Field(min_length=3, max_length=24)
-    key: str = Field(min_length=32, max_length=128)
-    center_name: Optional[str] = Field(default=None, max_length=120)
-    setup_master: bool = False
-
-
-class LegacySqlInput(BaseModel):
-    query: str = Field(min_length=8, max_length=16000)
-    params: list[Any] = Field(default_factory=list, max_length=100)
-
 
 @app.get("/")
 def root():
